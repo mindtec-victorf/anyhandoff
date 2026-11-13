@@ -9,6 +9,9 @@ use proto::seal::KeyPair;
 use crate::ports::Agents;
 use crate::store::{DaemonState, DaemonStore};
 
+/// Prefix of Handoff's own notices between daemons; a notice is never answered with another notice.
+pub const NOTICE: &str = "⚠ [Handoff] ";
+
 mod receive;
 mod send;
 mod talk;
@@ -94,7 +97,9 @@ impl Gate {
     }
 
     pub fn on_delivery(&mut self, pkg: Option<String>, chat: String, result: Result<(), String>) -> Vec<Action> {
-        let Some(pkg) = pkg else { return vec![] };
+        let Some(pkg) = pkg else {
+            return match result { Ok(()) => vec![], Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: format!("{chat}: {reason}") })] };
+        };
         match result {
             Ok(()) => { self.state.delivered.push(pkg.clone()); self.store.set_state(&self.state); vec![Action::Ui(LocalEvent::Delivered { pkg, chat })] }
             Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg, reason })],

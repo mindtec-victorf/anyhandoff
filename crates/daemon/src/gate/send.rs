@@ -26,6 +26,15 @@ impl Gate {
 
     /// Reads the files now (so a bad path fails at once), then sends when the recipient's key is known.
     pub(crate) fn request(&mut self, to: String, kind: Kind, from_chat: String, summary: String, message: String, files: Vec<String>) -> Vec<Action> {
+        // judge the size from metadata first: reading a huge file only to refuse it could take the daemon down
+        let mut raw = 0usize;
+        for f in &files {
+            match std::fs::metadata(f) { Ok(m) => raw += m.len() as usize, Err(_) => return vec![Action::Ui(LocalEvent::Error { code: format!("file_not_found:{f}") })] }
+        }
+        // files are base64'd into the body, and the sealed body is base64'd again
+        if (raw + raw / 3 + message.len() + summary.len() + 4096) * 4 / 3 > MAX_SEALED_BYTES {
+            return vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })];
+        }
         let mut blobs = vec![];
         for f in &files {
             let Ok(data) = std::fs::read(f) else { return vec![Action::Ui(LocalEvent::Error { code: format!("file_not_found:{f}") })] };
@@ -53,17 +62,30 @@ impl Gate {
             return vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })];
         };
         if summary.0.len() + body.0.len() > MAX_SEALED_BYTES {
-            self.origin.remove(&o.pkg);
-            return vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })];
+            let mut out = vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })];
+            out.extend(self.tell_origin(&o.pkg, "o pacote ficou grande demais (limite de 20 MiB)".into()));
+            return out;
         }
         vec![Action::Relay(ClientMsg::Send { pkg: o.pkg, to: o.to, kind: o.kind, from_chat: o.from_chat, summary, body })]
+    }
+
+    /// A request that failed after "Request sent": the chat that asked hears it from Handoff.
+    pub(crate) fn tell_origin(&mut self, pkg: &str, why: String) -> Vec<Action> {
+        match self.origin.remove(pkg) {
+            Some((chat, peer)) => vec![Action::Deliver { pkg: None, sender: "Handoff".into(), chat, text: format!("O pedido para {peer} não foi enviado: {why}.") }],
+            None => vec![],
+        }
     }
 
     pub(crate) fn got_pubkey(&mut self, email: String, pubkey: Option<String>) -> Vec<Action> {
         let waiting = self.waiting_key.remove(&email).unwrap_or_default();
         let Some(k) = pubkey else {
-            for o in &waiting { self.origin.remove(&o.pkg); }
-            return waiting.iter().map(|_| Action::Ui(LocalEvent::Error { code: "unknown_recipient".into() })).collect();
+            let mut out = vec![];
+            for o in &waiting {
+                out.push(Action::Ui(LocalEvent::Error { code: "unknown_recipient".into() }));
+                out.extend(self.tell_origin(&o.pkg, format!("{email} ainda não tem cadastro no Handoff (sem cadastro)")));
+            }
+            return out;
         };
         self.pubkeys.insert(email.clone(), k.clone());
         let mut out: Vec<Action> = waiting.into_iter().flat_map(|o| self.seal_and_send(o, &k)).collect();
@@ -137,10 +159,9 @@ mod tests {
         let (dir, mut g) = gate();
         let big = dir.path().join("big.bin");
         std::fs::write(&big, vec![0u8; MAX_SEALED_BYTES + 1]).unwrap();
-        g.on_local(pair(vec![big.display().to_string()]));
-        let out = with_key(&mut g, &KeyPair::generate());
-        assert!(out.contains(&Action::Ui(LocalEvent::Error { code: "too_large".into() })));
-        assert!(sent(&out).is_none());
+        // refused before "Ok" and before asking for any key
+        let out = g.on_local(pair(vec![big.display().to_string()]));
+        assert_eq!(out, vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })]);
     }
 
     #[test]
@@ -177,5 +198,23 @@ mod tests {
         let Some(ClientMsg::Send { kind, summary, .. }) = sent(&out) else { panic!() };
         assert_eq!(*kind, Kind::Loose);
         assert_eq!(open(&dest, summary).unwrap().len(), 80);
+    }
+
+    #[test]
+    fn unknown_recipient_is_told_to_the_chat_that_asked() {
+        let (_d, mut g) = gate();
+        g.on_local(pair(vec![]));
+        let out = g.on_relay(ServerMsg::Pubkey { email: "c@m.com".into(), pubkey: None });
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "Handoff" && chat == "Docs FA" && text.contains("sem cadastro"))), "{out:?}");
+    }
+
+    #[test]
+    fn welcome_asks_again_for_pending_keys_and_restores_dnd() {
+        let (_d, mut g) = gate();
+        g.on_local(pair(vec![]));
+        g.on_local(LocalReq::SetDnd { on: true });
+        let out = g.on_relay(ServerMsg::Welcome { email: "v@m.com".into(), conns: vec![] });
+        assert!(out.contains(&Action::Relay(ClientMsg::PubkeyOf { email: "c@m.com".into() })), "{out:?}");
+        assert!(out.contains(&Action::Relay(ClientMsg::SetStatus { status: Status::Dnd })));
     }
 }

@@ -28,7 +28,12 @@ impl Agents for Chats {
 #[derive(Default)]
 struct Posted(Mutex<Vec<(String, String, String)>>);
 impl Courier for Posted {
-    fn deliver(&self, sender: &str, chat: &str, text: &str) -> Result<(), String> { self.0.lock().unwrap().push((sender.into(), chat.into(), text.into())); Ok(()) }
+    fn deliver(&self, sender: &str, chat: &str, text: &str) -> Result<(), String> {
+        // a slow first word exposes deliveries that overtake each other
+        if text == "um" { std::thread::sleep(Duration::from_millis(300)); }
+        self.0.lock().unwrap().push((sender.into(), chat.into(), text.into()));
+        Ok(())
+    }
 }
 
 type Ui = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -112,6 +117,11 @@ async fn two_daemons_pair_and_their_chats_talk() {
     send(&mut v, LocalReq::Say { conn: conn.clone(), text: "Botão fixo?".into() }).await;
     let got = posted_until(&cposted, 2).await;
     assert_eq!(got[1], ("v: Docs FA".into(), "Telas do FA".into(), "Botão fixo?".into()));
+
+    send(&mut v, LocalReq::Say { conn: conn.clone(), text: "um".into() }).await;
+    send(&mut v, LocalReq::Say { conn: conn.clone(), text: "dois".into() }).await;
+    let got = posted_until(&cposted, 4).await;
+    assert_eq!((got[2].2.as_str(), got[3].2.as_str()), ("um", "dois"), "same-chat deliveries keep their order");
 
     cchats.0.lock().unwrap().clear();
     send(&mut v, LocalReq::Say { conn, text: "ainda aí?".into() }).await;

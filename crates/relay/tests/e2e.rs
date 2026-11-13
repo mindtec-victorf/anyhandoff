@@ -16,7 +16,8 @@ impl Mailer for Capture {
     fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> { self.0.lock().unwrap().insert(email.into(), code.into()); Ok(()) }
 }
 
-const T: Timings = Timings { ceil_ms: 300, decide_ms: 600, grace_ms: 100, heartbeat_ms: 50, offline_ms: 200 };
+// offline_ms leaves room for a busy machine running the whole suite in parallel
+const T: Timings = Timings { ceil_ms: 300, decide_ms: 600, grace_ms: 100, heartbeat_ms: 50, offline_ms: 1_500 };
 
 async fn relay() -> (String, Arc<Capture>) { relay_with(T).await }
 

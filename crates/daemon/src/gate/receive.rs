@@ -165,4 +165,11 @@ mod tests {
         assert!(matches!(&out[..], [Action::Ui(LocalEvent::Taken { pkg, .. })] if pkg == "p1"));
         assert_eq!(g.on_local(LocalReq::Take { from: None, my_chat: "x".into() }), vec![Action::Ui(LocalEvent::Error { code: "nothing_to_take".into() })]);
     }
+
+    #[test]
+    fn failed_peer_delivery_is_reported_too() {
+        let (_d, mut g) = gate();
+        let out = g.on_delivery(None, "Docs FA".into(), Err("boom".into()));
+        assert_eq!(out, vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: "Docs FA: boom".into() })]);
+    }
 }

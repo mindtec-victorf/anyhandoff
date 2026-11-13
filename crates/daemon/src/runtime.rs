@@ -15,6 +15,33 @@ pub struct Ports { pub agents: Arc<dyn Agents>, pub courier: Arc<dyn Courier> }
 
 type RelayTx = Arc<Mutex<Option<mpsc::Sender<ClientMsg>>>>;
 
+/// At most this many `claude -p` deliveries run at once, across all chats.
+const MAX_PARALLEL_DELIVERIES: usize = 3;
+
+struct Job { pkg: Option<String>, sender: String, chat: String, text: String }
+
+/// One FIFO worker per chat keeps a chat's messages in order; a semaphore caps the processes overall.
+struct Deliveries { queues: std::collections::HashMap<String, mpsc::UnboundedSender<Job>>, limit: Arc<tokio::sync::Semaphore>, courier: Arc<dyn Courier>, back: mpsc::Sender<GateInput> }
+
+impl Deliveries {
+    fn push(&mut self, job: Job) {
+        let tx = self.queues.entry(job.chat.clone()).or_insert_with(|| {
+            let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+            let (limit, courier, back) = (self.limit.clone(), self.courier.clone(), self.back.clone());
+            tokio::spawn(async move {
+                while let Some(j) = rx.recv().await {
+                    let _permit = limit.acquire().await;
+                    let (c, chat) = (courier.clone(), j.chat.clone());
+                    let result = tokio::task::spawn_blocking(move || c.deliver(&j.sender, &j.chat, &j.text)).await.unwrap_or_else(|e| Err(e.to_string()));
+                    let _ = back.send(GateInput::Delivery { pkg: j.pkg, chat, result }).await;
+                }
+            });
+            tx
+        });
+        let _ = tx.send(job);
+    }
+}
+
 pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListener) -> anyhow::Result<()> {
     let (gate_tx, mut gate_rx) = mpsc::channel::<GateInput>(256);
     let (events, _) = broadcast::channel::<LocalEvent>(256);
@@ -25,6 +52,7 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
     tokio::spawn(relay_loop(store.clone(), gate_tx.clone(), relay_tx.clone(), relink.clone()));
 
     let mut gate = Gate::new(store.clone(), ports.agents.clone());
+    let mut deliveries = Deliveries { queues: Default::default(), limit: Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_DELIVERIES)), courier: ports.courier.clone(), back: gate_tx.clone() };
     while let Some(input) = gate_rx.recv().await {
         let actions = match input {
             GateInput::Local(LocalReq::Login { email }) => { login_code(store.clone(), email, events.clone()); continue }
@@ -46,14 +74,7 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
                     match tx { Some(tx) => { let _ = tx.send(m).await; } None => { let _ = events.send(LocalEvent::Error { code: "offline".into() }); } }
                 }
                 Action::Ui(e) => { let _ = events.send(e); }
-                Action::Deliver { pkg, sender, chat, text } => {
-                    let (courier, back) = (ports.courier.clone(), gate_tx.clone());
-                    tokio::spawn(async move {
-                        let c = chat.clone();
-                        let result = tokio::task::spawn_blocking(move || courier.deliver(&sender, &c, &text)).await.unwrap_or_else(|e| Err(e.to_string()));
-                        let _ = back.send(GateInput::Delivery { pkg, chat, result }).await;
-                    });
-                }
+                Action::Deliver { pkg, sender, chat, text } => deliveries.push(Job { pkg, sender, chat, text }),
             }
         }
     }

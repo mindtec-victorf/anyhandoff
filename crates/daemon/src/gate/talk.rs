@@ -35,8 +35,9 @@ impl Gate {
         let Some(link) = self.link_of(&conn) else { return vec![] };
         let Some(text) = open(&self.keys, text).ok().and_then(|b| String::from_utf8(b).ok()) else { return vec![] };
         if !self.agents.list().iter().any(|c| c.name == link.my_chat) {
+            if text.starts_with(super::NOTICE) { return vec![]; }
             let me = self.email.clone().unwrap_or_default();
-            return self.say(conn, format!("⚠ O chat \"{}\" de {me} está indisponível agora.", link.my_chat));
+            return self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora.", super::NOTICE, link.my_chat));
         }
         let (_, peer_chat) = self.peer_of(&link.conn);
         vec![Action::Deliver { pkg: None, sender: sender_name(&from, &peer_chat), chat: link.my_chat, text }]
@@ -55,7 +56,13 @@ impl Gate {
         let live: HashSet<&str> = conns.iter().map(|c| c.id.as_str()).collect();
         self.state.conns.retain(|l| live.contains(l.conn.id.as_str()));
         self.store.set_state(&self.state);
-        vec![Action::Ui(self.state_event())]
+        let mut out = vec![Action::Ui(self.state_event())];
+        // a new session: restore do-not-disturb and ask again for keys requested while offline
+        if self.dnd { out.push(Action::Relay(ClientMsg::SetStatus { status: proto::msg::Status::Dnd })); }
+        let mut pending: Vec<String> = self.waiting_key.keys().chain(self.waiting_say.keys()).cloned().collect();
+        pending.sort(); pending.dedup();
+        out.extend(pending.into_iter().map(|email| Action::Relay(ClientMsg::PubkeyOf { email })));
+        out
     }
 }
 
@@ -116,5 +123,14 @@ mod tests {
         let (_d, mut g, _peer) = linked();
         g.on_relay(ServerMsg::Welcome { email: "v@m.com".into(), conns: vec![] });
         assert!(g.store.state().conns.is_empty());
+    }
+
+    #[test]
+    fn notices_are_never_answered() {
+        let (_d, mut g, _peer) = linked();
+        g.state.conns[0].my_chat = "Chat fechado".into();
+        let notice = format!("{}O chat de c@m.com está indisponível agora.", crate::gate::NOTICE);
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), notice.as_bytes()).unwrap() });
+        assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Peer { .. }))), "{out:?}");
     }
 }
