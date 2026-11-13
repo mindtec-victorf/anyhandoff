@@ -274,14 +274,18 @@ name = "daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "client",
+ "futures-util",
  "local",
  "proto",
  "rand 0.8.8",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
  "uuid",
 ]
 
