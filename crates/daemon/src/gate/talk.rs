@@ -1,0 +1,136 @@
+//! Text between linked chats, a closed chat answering "unavailable", ending, and reconciling on Welcome.
+use std::collections::HashSet;
+
+use local::LocalEvent;
+use proto::msg::{ClientMsg, Conn};
+use proto::seal::{Sealed, open, seal};
+
+use super::{Action, Gate};
+use crate::paths::sender_name;
+
+impl Gate {
+    fn link_of(&self, conn: &str) -> Option<crate::store::ConnLink> { self.state.conns.iter().find(|l| l.conn.id == conn).cloned() }
+
+    fn peer_of(&self, c: &Conn) -> (String, String) {
+        let me = self.email.clone().unwrap_or_default();
+        if c.a == me { (c.b.clone(), c.b_chat.clone()) } else { (c.a.clone(), c.a_chat.clone()) }
+    }
+
+    /// Seals for the peer and sends; asks for the peer's key first when we don't have it.
+    pub(crate) fn say(&mut self, conn: String, text: String) -> Vec<Action> {
+        let Some(link) = self.link_of(&conn) else { return vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })] };
+        let (peer, _) = self.peer_of(&link.conn);
+        let Some(k) = self.pubkeys.get(&peer).cloned() else {
+            let first = !self.waiting_say.contains_key(&peer);
+            self.waiting_say.entry(peer.clone()).or_default().push((conn, text));
+            return if first { vec![Action::Relay(ClientMsg::PubkeyOf { email: peer })] } else { vec![] };
+        };
+        match seal(&k, text.as_bytes()) {
+            Ok(text) => vec![Action::Relay(ClientMsg::Peer { conn, text }), Action::Ui(LocalEvent::Ok)],
+            Err(_) => vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })],
+        }
+    }
+
+    pub(crate) fn peer_in(&mut self, conn: String, from: String, text: &Sealed) -> Vec<Action> {
+        let Some(link) = self.link_of(&conn) else { return vec![] };
+        let Some(text) = open(&self.keys, text).ok().and_then(|b| String::from_utf8(b).ok()) else { return vec![] };
+        if !self.agents.list().iter().any(|c| c.name == link.my_chat) {
+            if text.starts_with(super::NOTICE) { return vec![]; }
+            let me = self.email.clone().unwrap_or_default();
+            return self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora.", super::NOTICE, link.my_chat));
+        }
+        let (_, peer_chat) = self.peer_of(&link.conn);
+        vec![Action::Deliver { pkg: None, sender: sender_name(&from, &peer_chat), chat: link.my_chat, text }]
+    }
+
+    pub(crate) fn ended(&mut self, conn: String) -> Vec<Action> {
+        let Some(link) = self.link_of(&conn) else { return vec![] };
+        self.state.conns.retain(|l| l.conn.id != conn);
+        self.store.set_state(&self.state);
+        let (peer, peer_chat) = self.peer_of(&link.conn);
+        vec![Action::Ui(self.state_event()), Action::Deliver { pkg: None, sender: "Handoff".into(), chat: link.my_chat, text: format!("A conexão com {peer} ({peer_chat}) foi encerrada.") }]
+    }
+
+    pub(crate) fn welcome(&mut self, email: String, conns: Vec<Conn>) -> Vec<Action> {
+        self.email = Some(email);
+        let live: HashSet<&str> = conns.iter().map(|c| c.id.as_str()).collect();
+        self.state.conns.retain(|l| live.contains(l.conn.id.as_str()));
+        self.store.set_state(&self.state);
+        let mut out = vec![Action::Ui(self.state_event())];
+        // a new session: restore do-not-disturb and ask again for keys requested while offline
+        if self.dnd { out.push(Action::Relay(ClientMsg::SetStatus { status: proto::msg::Status::Dnd })); }
+        let mut pending: Vec<String> = self.waiting_key.keys().chain(self.waiting_say.keys()).cloned().collect();
+        pending.sort(); pending.dedup();
+        out.extend(pending.into_iter().map(|email| Action::Relay(ClientMsg::PubkeyOf { email })));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use local::{LocalEvent, LocalReq};
+    use proto::msg::{ClientMsg, Conn, ServerMsg};
+    use proto::seal::{KeyPair, open, seal};
+
+    use crate::gate::testkit::gate;
+    use crate::gate::{Action, Gate};
+
+    fn linked() -> (tempfile::TempDir, Gate, KeyPair) {
+        let (d, mut g) = gate();
+        let peer = KeyPair::generate();
+        g.on_relay(ServerMsg::Pubkey { email: "c@m.com".into(), pubkey: Some(peer.public_b64()) });
+        g.link(Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas do FA".into() }, "Docs FA".into());
+        (d, g, peer)
+    }
+    fn peer_text(out: &[Action], k: &KeyPair) -> String {
+        out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Peer { text, .. }) => Some(String::from_utf8(open(k, text).unwrap()).unwrap()), _ => None }).expect("no Peer")
+    }
+
+    #[test]
+    fn say_seals_for_the_peer() {
+        let (_d, mut g, peer) = linked();
+        let out = g.on_local(LocalReq::Say { conn: "k1".into(), text: "Botão fixo?".into() });
+        assert_eq!(peer_text(&out, &peer), "Botão fixo?");
+        assert_eq!(g.on_local(LocalReq::Say { conn: "zz".into(), text: "x".into() }), vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })]);
+    }
+
+    #[test]
+    fn peer_text_is_delivered_under_the_peer_name() {
+        let (_d, mut g, _peer) = linked();
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"Sim, fixo").unwrap() });
+        assert_eq!(out, vec![Action::Deliver { pkg: None, sender: "c: Telas do FA".into(), chat: "Docs FA".into(), text: "Sim, fixo".into() }]);
+    }
+
+    #[test]
+    fn closed_chat_answers_unavailable_and_delivers_nothing() {
+        let (_d, mut g, peer) = linked();
+        g.state.conns[0].my_chat = "Chat fechado".into();
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"oi").unwrap() });
+        assert!(!out.iter().any(|a| matches!(a, Action::Deliver { .. })));
+        assert!(peer_text(&out, &peer).contains("indisponível"));
+    }
+
+    #[test]
+    fn ended_conn_is_forgotten_and_the_chat_is_told() {
+        let (_d, mut g, _peer) = linked();
+        let out = g.on_relay(ServerMsg::Ended { conn: "k1".into() });
+        assert!(g.store.state().conns.is_empty());
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "Handoff" && chat == "Docs FA" && text.contains("encerrada"))));
+    }
+
+    #[test]
+    fn welcome_drops_links_the_relay_no_longer_has() {
+        let (_d, mut g, _peer) = linked();
+        g.on_relay(ServerMsg::Welcome { email: "v@m.com".into(), conns: vec![] });
+        assert!(g.store.state().conns.is_empty());
+    }
+
+    #[test]
+    fn notices_are_never_answered() {
+        let (_d, mut g, _peer) = linked();
+        g.state.conns[0].my_chat = "Chat fechado".into();
+        let notice = format!("{}O chat de c@m.com está indisponível agora.", crate::gate::NOTICE);
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), notice.as_bytes()).unwrap() });
+        assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Peer { .. }))), "{out:?}");
+    }
+}

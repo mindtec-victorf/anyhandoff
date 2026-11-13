@@ -1,0 +1,137 @@
+//! The daemon's core: a pure state machine. Local requests and relay messages in, actions out.
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use local::{ConnView, LocalEvent, LocalReq, PackageBody};
+use proto::msg::{ClientMsg, Kind, ServerMsg, Stage};
+use proto::seal::KeyPair;
+
+use crate::ports::Agents;
+use crate::store::{DaemonState, DaemonStore};
+
+/// Prefix of Handoff's own notices between daemons; a notice is never answered with another notice.
+pub const NOTICE: &str = "⚠ [Handoff] ";
+
+mod receive;
+mod send;
+mod talk;
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Relay(ClientMsg),
+    Ui(LocalEvent),
+    /// Post `text` into the local chat `chat`, signed as `sender`. `pkg` is set when it delivers a package.
+    Deliver { pkg: Option<String>, sender: String, chat: String, text: String },
+}
+
+/// A package being sent while we wait for the recipient's public key.
+pub(crate) struct Outgoing { pub pkg: String, pub to: String, pub kind: Kind, pub from_chat: String, pub summary: String, pub body: PackageBody }
+
+pub struct Gate {
+    pub(crate) store: DaemonStore,
+    pub(crate) keys: KeyPair,
+    pub(crate) agents: Arc<dyn Agents>,
+    pub(crate) email: Option<String>,
+    pub(crate) dnd: bool,
+    pub(crate) mailbox: usize,
+    pub(crate) state: DaemonState,
+    pub(crate) pubkeys: HashMap<String, String>,
+    pub(crate) waiting_key: HashMap<String, Vec<Outgoing>>,
+    /// pkg → (my chat that asked, peer email): where a pairing outcome goes.
+    pub(crate) origin: HashMap<String, (String, String)>,
+    pub(crate) received: HashMap<String, receive::Received>,
+    /// Arrival order, newest last, for "take the package".
+    pub(crate) order: Vec<String>,
+    /// pkg → local chat chosen when accepting a pairing.
+    pub(crate) accepted: HashMap<String, String>,
+    /// Texts for a peer whose public key we are still waiting for: email → (conn, text).
+    pub(crate) waiting_say: HashMap<String, Vec<(String, String)>>,
+}
+
+impl Gate {
+    pub fn new(store: DaemonStore, agents: Arc<dyn Agents>) -> Gate {
+        let keys = store.keys();
+        let state = store.state();
+        let email = store.config().email;
+        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new() }
+    }
+
+    pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
+        match req {
+            LocalReq::SetDnd { on } => self.set_dnd(on),
+            LocalReq::Pair { to, summary, message, files, my_chat } => self.request(to, Kind::Pairing, my_chat, summary, message, files),
+            LocalReq::SendLoose { to, message, files } => {
+                let summary = if message.is_empty() { format!("{} arquivos", files.len()) } else { message.chars().take(80).collect() };
+                self.request(to, Kind::Loose, "Handoff".into(), summary, message, files)
+            }
+            LocalReq::Conns => vec![Action::Ui(self.state_event())],
+            LocalReq::OnScreen { pkg } => vec![Action::Relay(ClientMsg::Receipt { pkg, stage: Stage::OnScreen })],
+            LocalReq::Busy { pkg } => vec![Action::Relay(ClientMsg::Busy { pkg })],
+            LocalReq::ListChats => vec![Action::Ui(LocalEvent::Chats { chats: self.agents.list() })],
+            LocalReq::Accept { pkg, chat } => self.accept(pkg, chat),
+            LocalReq::FetchMailbox => vec![Action::Relay(ClientMsg::FetchMailbox)],
+            LocalReq::OpenMail { pkg } => vec![Action::Relay(ClientMsg::OpenMail { pkg })],
+            LocalReq::DiscardMail { pkg } => { self.mailbox = self.mailbox.saturating_sub(1); vec![Action::Relay(ClientMsg::DiscardMail { pkg })] }
+            LocalReq::ToMailbox { pkg } => vec![Action::Relay(ClientMsg::ToMailbox { pkg })],
+            LocalReq::Discard { .. } => vec![Action::Ui(LocalEvent::Ok)],
+            LocalReq::Take { from, .. } => self.take(from),
+            LocalReq::Say { conn, text } => self.say(conn, text),
+            LocalReq::End { conn } => vec![Action::Relay(ClientMsg::End { conn })],
+            _ => vec![Action::Ui(LocalEvent::Error { code: "unsupported".into() })],
+        }
+    }
+
+    pub fn on_relay(&mut self, msg: ServerMsg) -> Vec<Action> {
+        match msg {
+            ServerMsg::Pubkey { email, pubkey } => self.got_pubkey(email, pubkey),
+            ServerMsg::Pairing { pkg, state } => self.pairing_update(pkg, state),
+            ServerMsg::Sent { pkg, to_mailbox } => vec![Action::Ui(LocalEvent::Sent { pkg, to_mailbox })],
+            ServerMsg::Error { code } => vec![Action::Ui(LocalEvent::Error { code })],
+            ServerMsg::Incoming { pkg, from, from_chat, kind, summary, body, from_mailbox } => self.incoming(pkg, from, from_chat, kind, &summary, &body, from_mailbox),
+            ServerMsg::Mailbox { items } => self.mailbox_list(items),
+            ServerMsg::Peer { conn, from, text } => self.peer_in(conn, from, &text),
+            ServerMsg::Ended { conn } => self.ended(conn),
+            ServerMsg::Welcome { email, conns } => self.welcome(email, conns),
+            _ => vec![],
+        }
+    }
+
+    pub fn on_delivery(&mut self, pkg: Option<String>, chat: String, result: Result<(), String>) -> Vec<Action> {
+        let Some(pkg) = pkg else {
+            return match result { Ok(()) => vec![], Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: format!("{chat}: {reason}") })] };
+        };
+        match result {
+            Ok(()) => { self.state.delivered.push(pkg.clone()); self.store.set_state(&self.state); vec![Action::Ui(LocalEvent::Delivered { pkg, chat })] }
+            Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg, reason })],
+        }
+    }
+
+    pub(crate) fn state_event(&self) -> LocalEvent {
+        let me = self.email.clone().unwrap_or_default();
+        let conns = self.state.conns.iter().map(|l| {
+            let (peer, peer_chat) = if l.conn.a == me { (&l.conn.b, &l.conn.b_chat) } else { (&l.conn.a, &l.conn.a_chat) };
+            ConnView { id: l.conn.id.clone(), peer: peer.clone(), peer_chat: peer_chat.clone(), my_chat: l.my_chat.clone() }
+        }).collect();
+        LocalEvent::State { email: self.email.clone(), dnd: self.dnd, conns, mailbox: self.mailbox }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    use std::sync::Arc;
+
+    use crate::paths::Paths;
+    use crate::ports::fakes::FakeAgents;
+    use crate::store::{Config, DaemonStore};
+
+    use super::Gate;
+
+    /// A gate for v@m.com over a temp folder, with local chats "Docs FA" and "Telas do FA".
+    pub fn gate() -> (tempfile::TempDir, Gate) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
+        store.set_config(&Config { email: Some("v@m.com".into()), ..Config::default() });
+        let g = Gate::new(store, Arc::new(FakeAgents::with(&["Docs FA", "Telas do FA"])));
+        (dir, g)
+    }
+}

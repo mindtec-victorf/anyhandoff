@@ -1,0 +1,155 @@
+//! handoff-mcp: MCP server (stdio, newline-delimited JSON-RPC) exposing Handoff to a Claude Code chat.
+//! Register once: `claude mcp add --scope user handoff -- ~/.cargo/bin/handoff-mcp`.
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use local::{LocalEvent, LocalReq};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const MY_CHAT: &str = "Your own session name, exactly as ListAgents shows it in 'This session is …'.";
+
+fn tools() -> Value {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    json!([
+        {"name": "handoff_pair", "description": "Ask a colleague's Claude chat to pair with this chat (they accept on their PC within 30 s). Returns at once; the outcome arrives later in this chat as a message from Handoff.",
+         "inputSchema": {"type": "object", "required": ["to_email", "summary", "message", "my_chat"], "properties": {
+            "to_email": s("The colleague's email."), "summary": s("One short line saying what this is about; shown on their screen."),
+            "message": s("The handoff itself."), "my_chat": s(MY_CHAT),
+            "files": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files to send along (20 MiB in total)."}}}},
+        {"name": "handoff_say", "description": "Send text to the paired chat on the other side of a connection. Text only, never files.",
+         "inputSchema": {"type": "object", "required": ["conn", "text"], "properties": {"conn": s("Connection id (from handoff_conns or the pairing message)."), "text": s("What to say.")}}},
+        {"name": "handoff_conns", "description": "List this PC's active connections.", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "handoff_take", "description": "Take the most recent package received and not yet delivered to a chat (\"pega o pacote\").",
+         "inputSchema": {"type": "object", "required": ["my_chat"], "properties": {"from_email": s("Only from this sender (optional)."), "my_chat": s(MY_CHAT)}}},
+        {"name": "handoff_end", "description": "End a connection.", "inputSchema": {"type": "object", "required": ["conn"], "properties": {"conn": s("Connection id.")}}}
+    ])
+}
+
+fn arg(a: &Value, k: &str) -> Result<String, String> { a.get(k).and_then(|v| v.as_str()).map(String::from).ok_or(format!("missing argument: {k}")) }
+
+pub fn to_req(tool: &str, a: Value) -> Result<LocalReq, String> {
+    Ok(match tool {
+        "handoff_pair" => LocalReq::Pair {
+            to: arg(&a, "to_email")?, summary: arg(&a, "summary")?, message: arg(&a, "message")?, my_chat: arg(&a, "my_chat")?,
+            files: a.get("files").and_then(|f| f.as_array()).map(|f| f.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+        },
+        "handoff_say" => LocalReq::Say { conn: arg(&a, "conn")?, text: arg(&a, "text")? },
+        "handoff_conns" => LocalReq::Conns,
+        "handoff_take" => LocalReq::Take { from: arg(&a, "from_email").ok(), my_chat: arg(&a, "my_chat")? },
+        "handoff_end" => LocalReq::End { conn: arg(&a, "conn")? },
+        other => return Err(format!("unknown tool: {other}")),
+    })
+}
+
+/// Whether `ev` is the daemon's answer to a request (other events are skipped while waiting).
+fn is_answer(ev: &LocalEvent) -> bool { matches!(ev, LocalEvent::Ok | LocalEvent::Error { .. } | LocalEvent::State { .. } | LocalEvent::Taken { .. }) }
+
+pub fn render(tool: &str, ev: &LocalEvent) -> String {
+    match ev {
+        LocalEvent::Ok if tool == "handoff_pair" => "Request sent. The outcome will arrive in this chat as a message from Handoff.".into(),
+        LocalEvent::Ok if tool == "handoff_end" => "Ended.".into(),
+        LocalEvent::Ok => "Sent.".into(),
+        LocalEvent::Error { code } => format!("Error: {code}"),
+        LocalEvent::State { conns, .. } if conns.is_empty() => "No active connections.".into(),
+        LocalEvent::State { conns, .. } => conns.iter().map(|c| format!("{} · {} · {} · my chat: {}", c.id, c.peer, c.peer_chat, c.my_chat)).collect::<Vec<_>>().join("\n"),
+        LocalEvent::Taken { from, summary, message, paths, .. } => {
+            let mut t = format!("Package from {from}: {summary}\n\n{message}");
+            if !paths.is_empty() { t.push_str("\n\nFiles:\n"); t.push_str(&paths.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")); }
+            t
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+async fn ask_daemon(req: LocalReq) -> anyhow::Result<LocalEvent> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let secret = std::fs::read_to_string(format!("{home}/.handoff/local.secret"))?;
+    let url = std::env::var("HANDOFF_LOCAL").unwrap_or_else(|_| "ws://127.0.0.1:8788/local".into());
+    let mut r = url.into_client_request()?;
+    r.headers_mut().insert("authorization", format!("Bearer {}", secret.trim()).parse()?);
+    let (mut ws, _) = tokio_tungstenite::connect_async(r).await?;
+    ws.send(Message::Text(serde_json::to_string(&req)?.into())).await?;
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(Message::Text(t))) = ws.next().await {
+            if let Ok(ev) = serde_json::from_str::<LocalEvent>(&t) && is_answer(&ev) { return Some(ev); }
+        }
+        None
+    }).await;
+    let _ = ws.close(None).await;
+    match answer { Ok(Some(ev)) => Ok(ev), _ => anyhow::bail!("Handoff did not answer (is handoffd running?)") }
+}
+
+/// Requests that need no daemon. `None` for tools/call, which goes to the daemon.
+fn rpc_local(m: &Value) -> Option<Value> {
+    let id = m.get("id").cloned().unwrap_or(Value::Null);
+    match m.get("method")?.as_str()? {
+        "initialize" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": m["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": {"tools": {}}, "serverInfo": {"name": "handoff", "version": env!("CARGO_PKG_VERSION")}}})),
+        "tools/list" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools()}})),
+        "ping" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+        "tools/call" => None,
+        _ if m.get("id").is_none() => Some(Value::Null), // a notification: no reply
+        _ => Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}})),
+    }
+}
+
+async fn call(m: &Value) -> Value {
+    let id = m.get("id").cloned().unwrap_or(Value::Null);
+    let tool = m["params"]["name"].as_str().unwrap_or("");
+    let text = match to_req(tool, m["params"]["arguments"].clone()) {
+        Err(e) => format!("Error: {e}"),
+        Ok(req) => match ask_daemon(req).await { Ok(ev) => render(tool, &ev), Err(e) => format!("Error: {e}") },
+    };
+    let is_error = text.starts_with("Error:");
+    json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": is_error}})
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut out = tokio::io::stdout();
+    while let Some(line) = lines.next_line().await? {
+        let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
+        let reply = match rpc_local(&m) { Some(Value::Null) => continue, Some(r) => r, None => call(&m).await };
+        out.write_all(format!("{reply}\n").as_bytes()).await?;
+        out.flush().await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use local::{LocalEvent, LocalReq};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn pair_args_become_a_pair_request() {
+        let r = to_req("handoff_pair", json!({"to_email":"c@m.com","summary":"s","message":"m","my_chat":"Docs FA"})).unwrap();
+        assert_eq!(r, LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Docs FA".into() });
+        let r = to_req("handoff_pair", json!({"to_email":"c@m.com","summary":"s","message":"m","my_chat":"x","files":["/a.png"]})).unwrap();
+        assert!(matches!(r, LocalReq::Pair { files, .. } if files == vec!["/a.png".to_string()]));
+    }
+
+    #[test]
+    fn missing_conn_is_a_readable_error() {
+        assert_eq!(to_req("handoff_say", json!({"text":"oi"})), Err("missing argument: conn".into()));
+    }
+
+    #[test]
+    fn taken_renders_paths_one_per_line() {
+        let ev = LocalEvent::Taken { pkg: "p".into(), from: "c@m.com".into(), summary: "s".into(), message: "m".into(), paths: vec!["/x/a".into(), "/x/b".into()] };
+        assert!(render("handoff_take", &ev).contains("- /x/a\n- /x/b"));
+    }
+
+    #[test]
+    fn tools_list_has_the_five_tools() {
+        let out = rpc_local(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+        let names: Vec<&str> = out["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["handoff_pair", "handoff_say", "handoff_conns", "handoff_take", "handoff_end"]);
+    }
+}
