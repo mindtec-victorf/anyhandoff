@@ -21,9 +21,10 @@ impl Hub {
 
     /// Sessions silent for longer than `offline_ms` are dropped.
     pub fn tick(&mut self, now: u64) -> Vec<Out> {
+        // deadlines first: a pairing that ran out of time says so before its sessions go stale
+        let mut out = self.pairing_tick(now);
         let stale: Vec<SessionId> = self.sessions.iter()
             .filter(|(_, s)| now.saturating_sub(s.last_seen) > self.t.offline_ms).map(|(sid, _)| *sid).collect();
-        let mut out = vec![];
         for sid in stale { out.push(Out::Close(sid)); out.extend(self.drop_session(now, sid)); }
         out
     }
@@ -45,12 +46,13 @@ impl Hub {
     }
 
     /// Forgets a session; later tasks hook pending work here.
-    pub(crate) fn drop_session(&mut self, _now: u64, sid: SessionId) -> Vec<Out> {
-        if let Some(s) = self.sessions.remove(&sid) && self.by_email.get(&s.email) == Some(&sid) {
+    pub(crate) fn drop_session(&mut self, now: u64, sid: SessionId) -> Vec<Out> {
+        let Some(s) = self.sessions.remove(&sid) else { return vec![] };
+        if self.by_email.get(&s.email) == Some(&sid) {
             self.by_email.remove(&s.email);
             self.status.remove(&s.email);
         }
-        vec![]
+        self.fail_pendings_of(now, &s.email)
     }
 }
 

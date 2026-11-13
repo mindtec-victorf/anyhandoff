@@ -8,12 +8,8 @@ use proto::timing::Timings;
 use crate::store::Store;
 
 mod presence;
+mod pairing;
 mod send;
-
-impl Hub {
-    /// Pairing arrives in a later step of the plan; until then it is refused.
-    pub(crate) fn start_pairing(&mut self, _now: u64, sid: SessionId, _p: send::Package) -> Vec<Out> { vec![err(sid, "unsupported")] }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(pub u64);
@@ -31,13 +27,16 @@ pub struct Hub {
     pub(crate) status: HashMap<String, Status>,
     /// Pairing requests opened from the mailbox: pkg → (from, from_chat, to). Accepting them has no deadline.
     pub(crate) opened: HashMap<String, (String, String, String)>,
+    pub(crate) pending: HashMap<String, pairing::Pending>,
+    /// Pairings that failed in the last minute, kept so the sender can still leave them in the mailbox.
+    pub(crate) failed: HashMap<String, (send::Package, u64)>,
 }
 
 pub(crate) fn err(sid: SessionId, code: &str) -> Out { Out::To(sid, ServerMsg::Error { code: code.into() }) }
 
 impl Hub {
     pub fn new(t: Timings, store: Arc<dyn Store>) -> Hub {
-        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new(), opened: HashMap::new() }
+        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new(), opened: HashMap::new(), pending: HashMap::new(), failed: HashMap::new() }
     }
 
     pub fn handle(&mut self, now: u64, sid: SessionId, msg: ClientMsg) -> Vec<Out> {
@@ -55,6 +54,10 @@ impl Hub {
             ClientMsg::FetchMailbox => self.fetch_mailbox(sid, &email),
             ClientMsg::OpenMail { pkg } => self.open_mail(sid, &email, &pkg),
             ClientMsg::DiscardMail { pkg } => self.discard_mail(sid, &email, &pkg),
+            ClientMsg::Receipt { pkg, stage } => self.receipt(now, &email, &pkg, stage),
+            ClientMsg::Busy { pkg } => self.busy(now, &email, &pkg),
+            ClientMsg::Accept { pkg, chat } => self.accept(now, sid, &email, &pkg, chat),
+            ClientMsg::ToMailbox { pkg } => self.to_mailbox(now, sid, &email, &pkg),
             _ => vec![err(sid, "unsupported")],
         }
     }
@@ -84,5 +87,10 @@ pub(crate) mod testkit {
         let mut out = h.connect(now, SessionId(sid), email);
         out.extend(h.handle(now, SessionId(sid), ClientMsg::Hello { pubkey: KeyPair::generate().public_b64(), status: Status::Available }));
         out
+    }
+
+    /// Messages sent to one session.
+    pub fn to_session(out: &[Out], sid: u64) -> Vec<&proto::msg::ServerMsg> {
+        out.iter().filter_map(|o| match o { Out::To(s, m) if *s == SessionId(sid) => Some(m), _ => None }).collect()
     }
 }

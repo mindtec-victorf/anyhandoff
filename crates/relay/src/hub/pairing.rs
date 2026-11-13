@@ -1,0 +1,250 @@
+//! The pairing judge: 10 s to reach the screen, then 30 s (+2 s grace) to accept. The relay's clock decides.
+use proto::msg::{Conn, FailReason, PairState, ServerMsg, Stage, Status};
+use proto::timing::MAX_CONNS;
+
+use super::send::Package;
+use super::{Hub, Out, SessionId, err};
+
+const FAILED_KEEP_MS: u64 = 60_000;
+
+pub(crate) struct Pending { pub p: Package, pub sent_at: u64, pub on_screen_at: Option<u64> }
+
+fn pairing(pkg: &str, state: PairState) -> ServerMsg { ServerMsg::Pairing { pkg: pkg.into(), state } }
+
+impl Hub {
+    /// One message to every live session among `emails`.
+    fn to_all(&self, emails: &[&str], msg: ServerMsg) -> Vec<Out> {
+        emails.iter().filter_map(|e| self.session_of(e)).map(|sid| Out::To(sid, msg.clone())).collect()
+    }
+
+    fn fail(&mut self, now: u64, p: Package, reason: FailReason, tell_target: bool) -> Vec<Out> {
+        let msg = pairing(&p.pkg, PairState::Failed { reason, in_mailbox: false });
+        let out = if tell_target { self.to_all(&[&p.from, &p.to], msg) } else { self.to_all(&[&p.from], msg) };
+        self.failed.insert(p.pkg.clone(), (p, now));
+        out
+    }
+
+    pub(crate) fn start_pairing(&mut self, now: u64, sid: SessionId, p: Package) -> Vec<Out> {
+        if self.store.conns_of(&p.from).len() >= MAX_CONNS { return self.fail(now, p, FailReason::Limit, false); }
+        if !self.is_online(&p.to, now) { return self.fail(now, p, FailReason::Offline, false); }
+        if self.status_of(&p.to) == Some(Status::Dnd) {
+            self.store.push_mail(&p.to, p.mail(now));
+            return vec![Out::To(sid, pairing(&p.pkg, PairState::Failed { reason: FailReason::Dnd, in_mailbox: true }))];
+        }
+        let Some(to_sid) = self.session_of(&p.to) else { return self.fail(now, p, FailReason::Offline, false) };
+        let out = vec![Out::To(to_sid, p.incoming(false)), Out::To(sid, pairing(&p.pkg, PairState::Calling))];
+        self.pending.insert(p.pkg.clone(), Pending { p, sent_at: now, on_screen_at: None });
+        out
+    }
+
+    pub(crate) fn receipt(&mut self, now: u64, email: &str, pkg: &str, stage: Stage) -> Vec<Out> {
+        let Some(pd) = self.pending.get_mut(pkg).filter(|pd| pd.p.to == email) else { return vec![] };
+        match stage {
+            Stage::Delivered => { let from = pd.p.from.clone(); self.to_all(&[&from], pairing(pkg, PairState::Delivered)) }
+            Stage::OnScreen => {
+                pd.on_screen_at.get_or_insert(now);
+                let (from, to) = (pd.p.from.clone(), pd.p.to.clone());
+                self.to_all(&[&from, &to], pairing(pkg, PairState::OnScreen { remaining_ms: self.t.decide_ms }))
+            }
+        }
+    }
+
+    pub(crate) fn busy(&mut self, now: u64, email: &str, pkg: &str) -> Vec<Out> {
+        if !self.pending.get(pkg).is_some_and(|pd| pd.p.to == email) { return vec![]; }
+        let pd = self.pending.remove(pkg).unwrap();
+        self.fail(now, pd.p, FailReason::Busy, false)
+    }
+
+    pub(crate) fn accept(&mut self, now: u64, sid: SessionId, email: &str, pkg: &str, chat: String) -> Vec<Out> {
+        if let Some(pd) = self.pending.get(pkg).filter(|pd| pd.p.to == email) {
+            let deadline = pd.on_screen_at.unwrap_or(now) + self.t.decide_ms + self.t.grace_ms;
+            let pd = self.pending.remove(pkg).unwrap();
+            if now > deadline { return self.fail(now, pd.p, FailReason::NoAnswer, true); }
+            if self.store.conns_of(email).len() >= MAX_CONNS { return self.fail(now, pd.p, FailReason::Limit, true); }
+            return self.link(pkg, &pd.p.from, &pd.p.from_chat, email, chat);
+        }
+        if let Some((from, from_chat, to)) = self.opened.get(pkg).cloned().filter(|(_, _, to)| to == email) {
+            if self.store.conns_of(&to).len() >= MAX_CONNS || self.store.conns_of(&from).len() >= MAX_CONNS {
+                return vec![Out::To(sid, pairing(pkg, PairState::Failed { reason: FailReason::Limit, in_mailbox: false }))];
+            }
+            self.opened.remove(pkg);
+            return self.link(pkg, &from, &from_chat, &to, chat);
+        }
+        vec![err(sid, "no_such_pairing")]
+    }
+
+    fn link(&mut self, pkg: &str, a: &str, a_chat: &str, b: &str, b_chat: String) -> Vec<Out> {
+        let conn = Conn { id: uuid::Uuid::new_v4().to_string(), a: a.into(), a_chat: a_chat.into(), b: b.into(), b_chat };
+        self.store.put_conn(&conn);
+        self.to_all(&[a, b], pairing(pkg, PairState::Paired { conn }))
+    }
+
+    pub(crate) fn to_mailbox(&mut self, now: u64, sid: SessionId, email: &str, pkg: &str) -> Vec<Out> {
+        if !self.failed.get(pkg).is_some_and(|(p, _)| p.from == email) { return vec![err(sid, "no_such_pairing")]; }
+        let (p, _) = self.failed.remove(pkg).unwrap();
+        self.store.push_mail(&p.to, p.mail(now));
+        vec![Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: true })]
+    }
+
+    pub(crate) fn pairing_tick(&mut self, now: u64) -> Vec<Out> {
+        self.failed.retain(|_, (_, at)| now.saturating_sub(*at) <= FAILED_KEEP_MS);
+        let (ceil, limit) = (self.t.ceil_ms, self.t.decide_ms + self.t.grace_ms);
+        let due: Vec<(String, FailReason)> = self.pending.iter().filter_map(|(pkg, pd)| match pd.on_screen_at {
+            None if now.saturating_sub(pd.sent_at) > ceil => Some((pkg.clone(), FailReason::NotShown)),
+            Some(at) if now > at + limit => Some((pkg.clone(), FailReason::NoAnswer)),
+            _ => None,
+        }).collect();
+        let mut out = vec![];
+        for (pkg, reason) in due { let pd = self.pending.remove(&pkg).unwrap(); out.extend(self.fail(now, pd.p, reason, true)); }
+        out
+    }
+
+    /// `email` went away: every pairing it was part of fails as Offline for the other side.
+    pub(crate) fn fail_pendings_of(&mut self, now: u64, email: &str) -> Vec<Out> {
+        let gone: Vec<String> = self.pending.iter().filter(|(_, pd)| pd.p.from == email || pd.p.to == email).map(|(k, _)| k.clone()).collect();
+        let mut out = vec![];
+        for pkg in gone {
+            let pd = self.pending.remove(&pkg).unwrap();
+            let other = if pd.p.from == email { pd.p.to.clone() } else { pd.p.from.clone() };
+            out.extend(self.to_all(&[&other], pairing(&pkg, PairState::Failed { reason: FailReason::Offline, in_mailbox: false })));
+            self.failed.insert(pkg, (pd.p, now));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proto::msg::{ClientMsg, Conn, FailReason, Kind, PairState, ServerMsg, Stage, Status};
+    use proto::seal::Sealed;
+
+    use crate::hub::testkit::{hub, join, to_session};
+    use crate::hub::{Hub, Out, SessionId};
+
+    const V: u64 = 1;
+    const C: u64 = 2;
+
+    fn two() -> Hub { let mut h = hub(); join(&mut h, V, "v@m.com", 0); join(&mut h, C, "c@m.com", 0); h }
+    fn beat(h: &mut Hub, now: u64) { for s in [V, C] { h.handle(now, SessionId(s), ClientMsg::Heartbeat); } }
+    fn ask(h: &mut Hub, pkg: &str, now: u64) -> Vec<Out> {
+        h.handle(now, SessionId(V), ClientMsg::Send { pkg: pkg.into(), to: "c@m.com".into(), kind: Kind::Pairing, from_chat: "Docs FA".into(), summary: Sealed("s".into()), body: Sealed("b".into()) })
+    }
+    fn on_screen(h: &mut Hub, now: u64) -> Vec<Out> { h.handle(now, SessionId(C), ClientMsg::Receipt { pkg: "p1".into(), stage: Stage::OnScreen }) }
+    fn accept(h: &mut Hub, now: u64) -> Vec<Out> { h.handle(now, SessionId(C), ClientMsg::Accept { pkg: "p1".into(), chat: "Telas do FA".into() }) }
+    fn failed(reason: FailReason, in_mailbox: bool) -> ServerMsg { ServerMsg::Pairing { pkg: "p1".into(), state: PairState::Failed { reason, in_mailbox } } }
+    fn both_got(out: &[Out], m: &ServerMsg) -> bool { to_session(out, V).contains(&m) && to_session(out, C).contains(&m) }
+    fn fill_conns(h: &mut Hub, email: &str) {
+        for i in 0..3 { h.store.put_conn(&Conn { id: format!("{email}{i}"), a: email.into(), a_chat: "x".into(), b: format!("z{i}@m.com"), b_chat: "y".into() }); }
+    }
+
+    #[test]
+    fn pairing_happy_path_creates_one_conn_for_both() {
+        let mut h = two();
+        let out = ask(&mut h, "p1", 10);
+        assert!(matches!(to_session(&out, C)[..], [ServerMsg::Incoming { kind: Kind::Pairing, .. }]));
+        assert_eq!(to_session(&out, V), vec![&ServerMsg::Pairing { pkg: "p1".into(), state: PairState::Calling }]);
+        let out = h.handle(20, SessionId(C), ClientMsg::Receipt { pkg: "p1".into(), stage: Stage::Delivered });
+        assert_eq!(to_session(&out, V), vec![&ServerMsg::Pairing { pkg: "p1".into(), state: PairState::Delivered }]);
+        let out = on_screen(&mut h, 30);
+        assert!(both_got(&out, &ServerMsg::Pairing { pkg: "p1".into(), state: PairState::OnScreen { remaining_ms: 30_000 } }));
+        let out = accept(&mut h, 29_030);
+        let [ServerMsg::Pairing { state: PairState::Paired { conn }, .. }] = &to_session(&out, V)[..] else { panic!("{out:?}") };
+        assert_eq!((conn.a.as_str(), conn.a_chat.as_str(), conn.b.as_str(), conn.b_chat.as_str()), ("v@m.com", "Docs FA", "c@m.com", "Telas do FA"));
+        assert!(both_got(&out, &ServerMsg::Pairing { pkg: "p1".into(), state: PairState::Paired { conn: conn.clone() } }));
+        assert_eq!(h.store.conns_of("v@m.com"), vec![conn.clone()]);
+        assert_eq!(h.store.conns_of("c@m.com"), vec![conn.clone()]);
+    }
+
+    #[test]
+    fn sender_at_three_conns_gets_limit() {
+        let mut h = two(); fill_conns(&mut h, "v@m.com");
+        let out = ask(&mut h, "p1", 10);
+        assert_eq!(to_session(&out, V), vec![&failed(FailReason::Limit, false)]);
+        assert!(to_session(&out, C).is_empty());
+    }
+
+    #[test]
+    fn offline_target_fails_fast() {
+        let mut h = two(); h.disconnect(5, SessionId(C));
+        assert_eq!(to_session(&ask(&mut h, "p1", 10), V), vec![&failed(FailReason::Offline, false)]);
+    }
+
+    #[test]
+    fn dnd_target_gets_it_in_mailbox() {
+        let mut h = two(); h.handle(1, SessionId(C), ClientMsg::SetStatus { status: Status::Dnd });
+        let out = ask(&mut h, "p1", 10);
+        assert_eq!(to_session(&out, V), vec![&failed(FailReason::Dnd, true)]);
+        assert!(to_session(&out, C).is_empty());
+        assert_eq!(h.store.mailbox("c@m.com")[0].kind, Kind::Pairing);
+    }
+
+    #[test]
+    fn busy_target_fails_busy() {
+        let mut h = two(); ask(&mut h, "p1", 10);
+        let out = h.handle(20, SessionId(C), ClientMsg::Busy { pkg: "p1".into() });
+        assert_eq!(out, vec![Out::To(SessionId(V), failed(FailReason::Busy, false))]);
+    }
+
+    #[test]
+    fn no_on_screen_within_10s_is_not_shown() {
+        let mut h = two(); ask(&mut h, "p1", 0);
+        beat(&mut h, 9_000);
+        assert!(h.tick(10_000).is_empty());
+        assert!(both_got(&h.tick(10_001), &failed(FailReason::NotShown, false)));
+    }
+
+    #[test]
+    fn accept_inside_grace_still_pairs() {
+        let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
+        let out = accept(&mut h, 100 + 31_999);
+        assert!(matches!(to_session(&out, C)[..], [ServerMsg::Pairing { state: PairState::Paired { .. }, .. }]));
+    }
+
+    #[test]
+    fn accept_after_grace_is_no_answer_even_before_tick() {
+        let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
+        let out = accept(&mut h, 100 + 32_001);
+        assert!(both_got(&out, &failed(FailReason::NoAnswer, false)));
+        assert!(h.store.conns_of("c@m.com").is_empty());
+    }
+
+    #[test]
+    fn deadline_passes_without_accept() {
+        let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
+        for t in (3_000..=33_000).step_by(3_000) { beat(&mut h, t); }
+        assert!(both_got(&h.tick(100 + 32_001), &failed(FailReason::NoAnswer, false)));
+    }
+
+    #[test]
+    fn target_at_three_conns_cannot_accept() {
+        let mut h = two(); fill_conns(&mut h, "c@m.com");
+        ask(&mut h, "p1", 0); on_screen(&mut h, 100);
+        assert!(both_got(&accept(&mut h, 200), &failed(FailReason::Limit, false)));
+    }
+
+    #[test]
+    fn sender_kicked_during_pending_fails_offline_for_target() {
+        let mut h = two(); ask(&mut h, "p1", 0);
+        let out = h.connect(50, SessionId(9), "v@m.com");
+        assert!(to_session(&out, C).contains(&&failed(FailReason::Offline, false)));
+    }
+
+    #[test]
+    fn failed_pairing_can_be_left_in_mailbox() {
+        let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
+        accept(&mut h, 100 + 32_001);
+        let out = h.handle(40_000, SessionId(V), ClientMsg::ToMailbox { pkg: "p1".into() });
+        assert_eq!(to_session(&out, V), vec![&ServerMsg::Sent { pkg: "p1".into(), to_mailbox: true }]);
+        assert_eq!(h.store.mailbox("c@m.com")[0].kind, Kind::Pairing);
+    }
+
+    #[test]
+    fn accepting_from_mailbox_has_no_deadline() {
+        let mut h = two(); h.handle(1, SessionId(C), ClientMsg::SetStatus { status: Status::Dnd });
+        ask(&mut h, "p1", 10);
+        h.handle(600_000, SessionId(C), ClientMsg::OpenMail { pkg: "p1".into() });
+        let out = accept(&mut h, 600_010);
+        assert!(matches!(to_session(&out, C)[..], [ServerMsg::Pairing { state: PairState::Paired { .. }, .. }]));
+        assert_eq!(h.store.conns_of("v@m.com").len(), 1);
+    }
+}
