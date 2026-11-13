@@ -65,8 +65,10 @@ impl Gate {
             for o in &waiting { self.origin.remove(&o.pkg); }
             return waiting.iter().map(|_| Action::Ui(LocalEvent::Error { code: "unknown_recipient".into() })).collect();
         };
-        self.pubkeys.insert(email, k.clone());
-        waiting.into_iter().flat_map(|o| self.seal_and_send(o, &k)).collect()
+        self.pubkeys.insert(email.clone(), k.clone());
+        let mut out: Vec<Action> = waiting.into_iter().flat_map(|o| self.seal_and_send(o, &k)).collect();
+        for (conn, text) in self.waiting_say.remove(&email).unwrap_or_default() { out.extend(self.say(conn, text)); }
+        out
     }
 
     pub(crate) fn pairing_update(&mut self, pkg: String, state: PairState) -> Vec<Action> {
