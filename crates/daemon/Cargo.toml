@@ -23,4 +23,5 @@ futures-util = "0.3"
 
 [dev-dependencies]
 tempfile = "3"
+relay = { path = "../relay" }
 tokio-tungstenite = "0.26"
