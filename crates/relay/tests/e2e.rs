@@ -18,11 +18,16 @@ impl Mailer for Capture {
 
 const T: Timings = Timings { ceil_ms: 300, decide_ms: 600, grace_ms: 100, heartbeat_ms: 50, offline_ms: 200 };
 
-async fn relay() -> (String, Arc<Capture>) {
+async fn relay() -> (String, Arc<Capture>) { relay_with(T).await }
+
+/// Big packages take longer than T's 200 ms offline window to move in a debug build; they get the real one.
+const T_BIG: Timings = Timings { offline_ms: 6_000, ..T };
+
+async fn relay_with(t: Timings) -> (String, Arc<Capture>) {
     let store = Arc::new(MemStore::default());
     let mail = Arc::new(Capture::default());
     let clock = Arc::new(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64);
-    let state = AppState::new(Hub::new(T, store.clone()), Auth::new(store, mail.clone()), clock);
+    let state = AppState::new(Hub::new(t, store.clone()), Auth::new(store, mail.clone()), clock);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(serve(listener, state));
@@ -95,4 +100,40 @@ async fn ignoring_the_box_ends_in_no_answer() {
     let no_answer = |m: &ServerMsg| matches!(m, ServerMsg::Pairing { state: PairState::Failed { reason: FailReason::NoAnswer, .. }, .. }).then_some(());
     wait(&mut v, no_answer).await;
     wait(&mut c, no_answer).await;
+}
+
+async fn send_loose(base: &str, mail: &Capture, size: usize) -> (client::Session, client::Session) {
+    let (vk, ck) = (KeyPair::generate(), KeyPair::generate());
+    let mut v = login(base, mail, "v@m.com", &vk).await;
+    let c = login(base, mail, "c@m.com", &ck).await;
+    let cpub = pubkey_of(&mut v, "c@m.com").await;
+    v.tx.send(ClientMsg::Send { pkg: "big".into(), to: "c@m.com".into(), kind: Kind::Loose, from_chat: "x".into(),
+        summary: seal(&cpub, b"s").unwrap(), body: proto::seal::Sealed("b".repeat(size)) }).await.unwrap();
+    (v, c)
+}
+
+#[tokio::test]
+async fn a_17_mib_package_is_delivered() {
+    let (base, mail) = relay_with(T_BIG).await;
+    let (_v, mut c) = send_loose(&base, &mail, 17 * 1024 * 1024).await;
+    wait(&mut c, |m| matches!(m, ServerMsg::Incoming { .. }).then_some(())).await;
+}
+
+#[tokio::test]
+async fn a_21_mib_package_gets_too_large_and_the_session_survives() {
+    let (base, mail) = relay_with(T_BIG).await;
+    let (mut v, _c) = send_loose(&base, &mail, 21 * 1024 * 1024).await;
+    wait(&mut v, |m| matches!(m, ServerMsg::Error { code } if code == "too_large").then_some(())).await;
+    v.tx.send(ClientMsg::PubkeyOf { email: "c@m.com".into() }).await.unwrap();
+    wait(&mut v, |m| matches!(m, ServerMsg::Pubkey { .. }).then_some(())).await;
+}
+
+#[tokio::test]
+async fn token_in_the_query_string_is_refused() {
+    let (base, mail) = relay().await;
+    client::request_code(&base, "v@m.com").await.unwrap();
+    let code = mail.0.lock().unwrap()["v@m.com"].clone();
+    let token = client::verify(&base, "v@m.com", &code).await.unwrap();
+    let url = format!("{}/ws?token={token}", client::http_to_ws(&base));
+    assert!(tokio_tungstenite::connect_async(url).await.is_err());
 }

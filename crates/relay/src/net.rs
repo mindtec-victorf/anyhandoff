@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -87,8 +88,6 @@ fn auth_error(e: AuthError) -> Response {
 struct CodeReq { email: String }
 #[derive(Deserialize)]
 struct VerifyReq { email: String, code: String }
-#[derive(Deserialize)]
-struct WsQuery { token: String }
 
 async fn code(State(s): State<AppState>, Json(r): Json<CodeReq>) -> Response {
     match s.auth.request_code((s.clock)(), &r.email) { Ok(()) => StatusCode::NO_CONTENT.into_response(), Err(e) => auth_error(e) }
@@ -98,9 +97,13 @@ async fn verify(State(s): State<AppState>, Json(r): Json<VerifyReq>) -> Response
     match s.auth.verify((s.clock)(), &r.email, &r.code) { Ok(token) => Json(json!({ "token": token })).into_response(), Err(e) => auth_error(e) }
 }
 
-async fn ws(State(s): State<AppState>, Query(q): Query<WsQuery>, up: WebSocketUpgrade) -> Response {
-    let Some(email) = s.auth.email_for(&q.token) else { return fail(StatusCode::UNAUTHORIZED, "bad_token") };
-    up.max_message_size(MAX_SEALED_BYTES + 64 * 1024).on_upgrade(move |sock| session(s, email, sock))
+/// The token travels in `Authorization: Bearer`, never in the URL, so proxies don't log it.
+async fn ws(State(s): State<AppState>, headers: HeaderMap, up: WebSocketUpgrade) -> Response {
+    let token = headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    let Some(email) = token.and_then(|t| s.auth.email_for(t)) else { return fail(StatusCode::UNAUTHORIZED, "bad_token") };
+    // room for a package just over the limit to reach the Hub and get `too_large` instead of a dropped socket
+    let limit = 2 * MAX_SEALED_BYTES;
+    up.max_message_size(limit).max_frame_size(limit).on_upgrade(move |sock| session(s, email, sock))
 }
 
 async fn session(s: AppState, email: String, sock: WebSocket) {

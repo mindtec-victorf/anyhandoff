@@ -22,4 +22,5 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 
 [dev-dependencies]
 client = { path = "../client" }
+tokio-tungstenite = "0.26"
 tempfile = "3"

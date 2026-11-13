@@ -5,9 +5,10 @@ use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
 use proto::msg::{ClientMsg, ServerMsg, Status};
 use proto::seal::KeyPair;
-use proto::timing::Timings;
+use proto::timing::{MAX_SEALED_BYTES, Timings};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 /// A live connection: send with `tx`, read the relay with `rx`. Dropping it closes the socket.
 pub struct Session {
@@ -45,7 +46,13 @@ pub async fn connect(base: &str, token: &str, keys: &KeyPair, status: Status) ->
 
 /// As `connect`, with the heartbeat interval spelled out (tests run the relay on short timings).
 pub async fn connect_with(base: &str, token: &str, keys: &KeyPair, status: Status, heartbeat_ms: u64) -> anyhow::Result<Session> {
-    let (ws, _) = tokio_tungstenite::connect_async(format!("{}/ws?token={token}", http_to_ws(base))).await?;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = format!("{}/ws", http_to_ws(base)).into_client_request()?;
+    req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
+    // a full mailbox listing or a 20 MiB package must fit in one message
+    let limit = 4 * MAX_SEALED_BYTES;
+    let config = WebSocketConfig::default().max_message_size(Some(limit)).max_frame_size(Some(limit));
+    let (ws, _) = tokio_tungstenite::connect_async_with_config(req, Some(config), false).await?;
     let (mut sink, mut stream) = ws.split();
     let hello = ClientMsg::Hello { pubkey: keys.public_b64(), status };
     sink.send(Message::Text(serde_json::to_string(&hello)?.into())).await?;

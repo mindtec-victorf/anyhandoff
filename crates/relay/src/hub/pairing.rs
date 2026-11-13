@@ -28,6 +28,7 @@ impl Hub {
         if self.store.conns_of(&p.from).len() >= MAX_CONNS { return self.fail(now, p, FailReason::Limit, false); }
         if !self.is_online(&p.to, now) { return self.fail(now, p, FailReason::Offline, false); }
         if self.status_of(&p.to) == Some(Status::Dnd) {
+            if !self.mailbox_has_room(&p) { return vec![err(sid, "mailbox_full")]; }
             self.store.push_mail(&p.to, p.mail(now));
             return vec![Out::To(sid, pairing(&p.pkg, PairState::Failed { reason: FailReason::Dnd, in_mailbox: true }))];
         }
@@ -60,7 +61,9 @@ impl Hub {
             let deadline = pd.on_screen_at.unwrap_or(now) + self.t.decide_ms + self.t.grace_ms;
             let pd = self.pending.remove(pkg).unwrap();
             if now > deadline { return self.fail(now, pd.p, FailReason::NoAnswer, true); }
-            if self.store.conns_of(email).len() >= MAX_CONNS { return self.fail(now, pd.p, FailReason::Limit, true); }
+            if self.store.conns_of(email).len() >= MAX_CONNS || self.store.conns_of(&pd.p.from).len() >= MAX_CONNS {
+                return self.fail(now, pd.p, FailReason::Limit, true);
+            }
             return self.link(pkg, &pd.p.from, &pd.p.from_chat, email, chat);
         }
         if let Some((from, from_chat, to)) = self.opened.get(pkg).cloned().filter(|(_, _, to)| to == email) {
@@ -81,6 +84,7 @@ impl Hub {
 
     pub(crate) fn to_mailbox(&mut self, now: u64, sid: SessionId, email: &str, pkg: &str) -> Vec<Out> {
         if !self.failed.get(pkg).is_some_and(|(p, _)| p.from == email) { return vec![err(sid, "no_such_pairing")]; }
+        if !self.failed.get(pkg).is_some_and(|(p, _)| self.mailbox_has_room(p)) { return vec![err(sid, "mailbox_full")]; }
         let (p, _) = self.failed.remove(pkg).unwrap();
         self.store.push_mail(&p.to, p.mail(now));
         vec![Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: true })]
@@ -246,5 +250,28 @@ mod tests {
         let out = accept(&mut h, 600_010);
         assert!(matches!(to_session(&out, C)[..], [ServerMsg::Pairing { state: PairState::Paired { .. }, .. }]));
         assert_eq!(h.store.conns_of("v@m.com").len(), 1);
+    }
+
+    #[test]
+    fn sender_limit_is_rechecked_at_accept() {
+        let mut h = two();
+        for i in 0..2 { h.store.put_conn(&Conn { id: format!("k{i}"), a: "v@m.com".into(), a_chat: "x".into(), b: format!("z{i}@m.com"), b_chat: "y".into() }); }
+        join(&mut h, 3, "d@m.com", 0);
+        ask(&mut h, "p1", 0);
+        h.handle(0, SessionId(V), ClientMsg::Send { pkg: "p2".into(), to: "d@m.com".into(), kind: Kind::Pairing, from_chat: "x".into(), summary: Sealed("s".into()), body: Sealed("b".into()) });
+        accept(&mut h, 10);
+        let out = h.handle(20, SessionId(3), ClientMsg::Accept { pkg: "p2".into(), chat: "c".into() });
+        assert!(to_session(&out, V).contains(&&ServerMsg::Pairing { pkg: "p2".into(), state: PairState::Failed { reason: FailReason::Limit, in_mailbox: false } }));
+        assert_eq!(h.store.conns_of("v@m.com").len(), 3);
+    }
+
+    #[test]
+    fn a_live_package_id_cannot_be_reused() {
+        let mut h = two(); join(&mut h, 3, "d@m.com", 0);
+        ask(&mut h, "p1", 0);
+        let out = h.handle(5, SessionId(3), ClientMsg::Send { pkg: "p1".into(), to: "c@m.com".into(), kind: Kind::Pairing, from_chat: "x".into(), summary: Sealed("s".into()), body: Sealed("b".into()) });
+        assert_eq!(out, vec![Out::To(SessionId(3), ServerMsg::Error { code: "dup_pkg".into() })]);
+        on_screen(&mut h, 10);
+        assert!(matches!(to_session(&accept(&mut h, 20), V)[..], [ServerMsg::Pairing { state: PairState::Paired { .. }, .. }]));
     }
 }

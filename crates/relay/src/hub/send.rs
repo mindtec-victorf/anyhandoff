@@ -5,6 +5,10 @@ use proto::timing::MAX_SEALED_BYTES;
 
 use super::{Hub, Out, SessionId, err};
 
+/// A mailbox holds at most this many items and this many sealed bytes.
+pub(crate) const MAX_MAILBOX_ITEMS: usize = 50;
+pub(crate) const MAX_MAILBOX_BYTES: usize = 100 * 1024 * 1024;
+
 /// A `Send` as the hub sees it, after the session told us who sent it.
 pub(crate) struct Package { pub pkg: String, pub from: String, pub to: String, pub kind: Kind, pub from_chat: String, pub summary: Sealed, pub body: Sealed }
 
@@ -26,10 +30,15 @@ impl Hub {
     pub(crate) fn send(&mut self, now: u64, sid: SessionId, p: Package) -> Vec<Out> {
         if p.summary.0.len() + p.body.0.len() > MAX_SEALED_BYTES { return vec![err(sid, "too_large")]; }
         if self.store.pubkey(&p.to).is_none() { return vec![err(sid, "unknown_recipient")]; }
+        // ids are chosen by clients; a live one must never be overwritten by someone else's send
+        if self.pending.contains_key(&p.pkg) || self.failed.contains_key(&p.pkg) || self.opened.contains_key(&p.pkg) {
+            return vec![err(sid, "dup_pkg")];
+        }
         match p.kind {
             Kind::Pairing => self.start_pairing(now, sid, p),
             Kind::Loose => match self.live_target(now, &p.to) {
                 Some(to_sid) => vec![Out::To(to_sid, p.incoming(false)), Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: false })],
+                None if !self.mailbox_has_room(&p) => vec![err(sid, "mailbox_full")],
                 None => { self.store.push_mail(&p.to, p.mail(now)); vec![Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: true })] }
             },
         }
@@ -41,8 +50,16 @@ impl Hub {
         self.session_of(email)
     }
 
+    /// Headers only: bodies stay on the relay until `OpenMail`, so a long mailbox stays a small message.
     pub(crate) fn fetch_mailbox(&self, sid: SessionId, email: &str) -> Vec<Out> {
-        vec![Out::To(sid, ServerMsg::Mailbox { items: self.store.mailbox(email) })]
+        let items = self.store.mailbox(email).into_iter().map(|m| MailItem { body: Sealed(String::new()), ..m }).collect();
+        vec![Out::To(sid, ServerMsg::Mailbox { items })]
+    }
+
+    pub(crate) fn mailbox_has_room(&self, p: &Package) -> bool {
+        let items = self.store.mailbox(&p.to);
+        let bytes: usize = items.iter().map(|m| m.summary.0.len() + m.body.0.len()).sum();
+        items.len() < MAX_MAILBOX_ITEMS && bytes + p.summary.0.len() + p.body.0.len() <= MAX_MAILBOX_BYTES
     }
 
     pub(crate) fn open_mail(&mut self, sid: SessionId, email: &str, pkg: &str) -> Vec<Out> {
@@ -64,6 +81,7 @@ mod tests {
 
     use crate::hub::testkit::{hub, join};
     use crate::hub::{Hub, Out, SessionId};
+    use super::MAX_MAILBOX_ITEMS;
 
     fn loose(h: &mut Hub, sid: u64, to: &str, pkg: &str, now: u64) -> Vec<Out> {
         h.handle(now, SessionId(sid), ClientMsg::Send { pkg: pkg.into(), to: to.into(), kind: Kind::Loose, from_chat: "Docs FA".into(), summary: Sealed("s".into()), body: Sealed("b".into()) })
@@ -134,5 +152,26 @@ mod tests {
         loose(&mut h, 1, "c@m.com", "p1", 10);
         assert!(h.handle(11, SessionId(2), ClientMsg::DiscardMail { pkg: "p1".into() }).is_empty());
         assert!(h.store.mailbox("c@m.com").is_empty());
+    }
+
+    #[test]
+    fn mailbox_listing_carries_no_bodies() {
+        let mut h = hub(); join(&mut h, 1, "v@m.com", 0); join(&mut h, 2, "c@m.com", 0);
+        h.handle(1, SessionId(2), ClientMsg::SetStatus { status: Status::Dnd });
+        loose(&mut h, 1, "c@m.com", "p1", 10);
+        let out = h.handle(11, SessionId(2), ClientMsg::FetchMailbox);
+        let [ServerMsg::Mailbox { items }] = &to_session(&out, 2)[..] else { panic!("{out:?}") };
+        assert_eq!((items[0].summary.0.as_str(), items[0].body.0.as_str()), ("s", ""));
+        let out = h.handle(12, SessionId(2), ClientMsg::OpenMail { pkg: "p1".into() });
+        assert!(matches!(&to_session(&out, 2)[..], [ServerMsg::Incoming { body, .. }] if body.0 == "b"));
+    }
+
+    #[test]
+    fn a_full_mailbox_refuses_more() {
+        let mut h = hub(); join(&mut h, 1, "v@m.com", 0); join(&mut h, 2, "c@m.com", 0);
+        h.disconnect(1, SessionId(2));
+        for i in 0..MAX_MAILBOX_ITEMS { loose(&mut h, 1, "c@m.com", &format!("p{i}"), 10); }
+        let out = loose(&mut h, 1, "c@m.com", "one-more", 20);
+        assert_eq!(out, vec![Out::To(SessionId(1), ServerMsg::Error { code: "mailbox_full".into() })]);
     }
 }
