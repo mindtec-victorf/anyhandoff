@@ -564,6 +564,7 @@ dependencies = [
  "proto",
  "rand",
  "sha2",
+ "subtle",
 ]
 
 [[package]]

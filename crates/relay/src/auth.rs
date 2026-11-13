@@ -5,12 +5,16 @@ use std::sync::{Arc, Mutex};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
 use rand::{Rng, RngCore};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use crate::store::Store;
 
 const CODE_TTL_MS: u64 = 600_000;
 const RESEND_MS: u64 = 30_000;
 const MAX_ATTEMPTS: u8 = 5;
+/// Codes per email per hour: with 5 attempts each, at most 25 guesses an hour against 10^6 codes.
+const MAX_CODES_PER_HOUR: usize = 5;
+const HOUR_MS: u64 = 3_600_000;
 
 /// Trimmed, lower-cased email, or None when it can't be an address.
 pub fn normalize_email(raw: &str) -> Option<String> {
@@ -55,17 +59,22 @@ pub enum AuthError { BadEmail, TooSoon, NoCode, Expired, WrongCode, TooManyAttem
 
 struct Pending { code: String, sent_at: u64, attempts: u8 }
 
-pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>> }
+pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>>, issued: Mutex<HashMap<String, Vec<u64>>> }
 
 fn hash(token: &str) -> String { B64URL.encode(Sha256::digest(token.as_bytes())) }
 
 impl Auth {
-    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default() } }
+    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default(), issued: Mutex::default() } }
 
     pub fn request_code(&self, now_ms: u64, email: &str) -> Result<(), AuthError> {
         let email = normalize_email(email).ok_or(AuthError::BadEmail)?;
         let mut codes = self.codes.lock().unwrap();
         if codes.get(&email).is_some_and(|p| now_ms < p.sent_at + RESEND_MS) { return Err(AuthError::TooSoon); }
+        let mut issued = self.issued.lock().unwrap();
+        let recent = issued.entry(email.clone()).or_default();
+        recent.retain(|t| now_ms < t + HOUR_MS);
+        if recent.len() >= MAX_CODES_PER_HOUR { return Err(AuthError::TooSoon); }
+        recent.push(now_ms);
         let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
         self.mailer.send_code(&email, &code).map_err(|_| AuthError::NoCode)?;
         codes.insert(email, Pending { code, sent_at: now_ms, attempts: 0 });
@@ -78,7 +87,7 @@ impl Auth {
         let p = codes.get_mut(&email).ok_or(AuthError::NoCode)?;
         if now_ms > p.sent_at + CODE_TTL_MS { return Err(AuthError::Expired); }
         if p.attempts >= MAX_ATTEMPTS { return Err(AuthError::TooManyAttempts); }
-        if p.code != code.trim() { p.attempts += 1; return Err(AuthError::WrongCode); }
+        if !bool::from(p.code.as_bytes().ct_eq(code.trim().as_bytes())) { p.attempts += 1; return Err(AuthError::WrongCode); }
         codes.remove(&email);
         let mut raw = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut raw);
@@ -155,5 +164,12 @@ mod tests {
         let t2 = auth.verify(40_001, "c@x.com", &mail.last()).unwrap();
         assert_eq!(auth.email_for(&t1), None);
         assert!(auth.email_for(&t2).is_some());
+    }
+    #[test]
+    fn at_most_five_codes_per_hour() {
+        let (auth, _) = auth_with_capture();
+        for i in 0..5 { assert!(auth.request_code(i * 30_000, "c@x.com").is_ok(), "code {i}"); }
+        assert!(matches!(auth.request_code(150_000, "c@x.com"), Err(AuthError::TooSoon)));
+        assert!(auth.request_code(3_600_001, "c@x.com").is_ok());
     }
 }
