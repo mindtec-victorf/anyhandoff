@@ -1,0 +1,139 @@
+//! Two real clients against a real relay on a free port, with short timings.
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use proto::msg::{ClientMsg, FailReason, Kind, PairState, ServerMsg, Stage, Status};
+use proto::seal::{KeyPair, open, seal};
+use proto::timing::Timings;
+use relay::auth::{Auth, Mailer};
+use relay::hub::Hub;
+use relay::net::{AppState, serve};
+use relay::store::MemStore;
+
+#[derive(Default)]
+struct Capture(Mutex<std::collections::HashMap<String, String>>);
+impl Mailer for Capture {
+    fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> { self.0.lock().unwrap().insert(email.into(), code.into()); Ok(()) }
+}
+
+const T: Timings = Timings { ceil_ms: 300, decide_ms: 600, grace_ms: 100, heartbeat_ms: 50, offline_ms: 200 };
+
+async fn relay() -> (String, Arc<Capture>) { relay_with(T).await }
+
+/// Big packages take longer than T's 200 ms offline window to move in a debug build; they get the real one.
+const T_BIG: Timings = Timings { offline_ms: 6_000, ..T };
+
+async fn relay_with(t: Timings) -> (String, Arc<Capture>) {
+    let store = Arc::new(MemStore::default());
+    let mail = Arc::new(Capture::default());
+    let clock = Arc::new(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64);
+    let state = AppState::new(Hub::new(t, store.clone()), Auth::new(store, mail.clone()), clock);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(serve(listener, state));
+    (base, mail)
+}
+
+async fn login(base: &str, mail: &Capture, email: &str, keys: &KeyPair) -> client::Session {
+    client::request_code(base, email).await.unwrap();
+    let code = mail.0.lock().unwrap()[email].clone();
+    let token = client::verify(base, email, &code).await.unwrap();
+    client::connect_with(base, &token, keys, Status::Available, T.heartbeat_ms).await.unwrap()
+}
+
+/// Next message that `pick` accepts, skipping the rest; fails after 2 s.
+async fn wait<R>(s: &mut client::Session, mut pick: impl FnMut(&ServerMsg) -> Option<R>) -> R {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop { let m = s.rx.recv().await.expect("session closed"); if let Some(r) = pick(&m) { return r; } }
+    }).await.expect("timed out")
+}
+
+async fn pubkey_of(s: &mut client::Session, email: &str) -> String {
+    s.tx.send(ClientMsg::PubkeyOf { email: email.into() }).await.unwrap();
+    wait(s, |m| match m { ServerMsg::Pubkey { pubkey: Some(k), .. } => Some(k.clone()), _ => None }).await
+}
+
+#[tokio::test]
+async fn alice_pairs_with_bob_and_they_chat() {
+    let (base, mail) = relay().await;
+    let (vk, ck) = (KeyPair::generate(), KeyPair::generate());
+    let mut v = login(&base, &mail, "v@m.com", &vk).await;
+    let mut c = login(&base, &mail, "c@m.com", &ck).await;
+
+    let cpub = pubkey_of(&mut v, "c@m.com").await;
+    v.tx.send(ClientMsg::Send { pkg: "p1".into(), to: "c@m.com".into(), kind: Kind::Pairing, from_chat: "Docs FA".into(),
+        summary: seal(&cpub, b"Vamos colaborar").unwrap(), body: seal(&cpub, b"{}").unwrap() }).await.unwrap();
+
+    let summary = wait(&mut c, |m| match m { ServerMsg::Incoming { summary, .. } => Some(summary.clone()), _ => None }).await;
+    assert_eq!(open(&ck, &summary).unwrap(), b"Vamos colaborar");
+    for stage in [Stage::Delivered, Stage::OnScreen] { c.tx.send(ClientMsg::Receipt { pkg: "p1".into(), stage }).await.unwrap(); }
+    c.tx.send(ClientMsg::Accept { pkg: "p1".into(), chat: "Telas do FA".into() }).await.unwrap();
+
+    let paired = |m: &ServerMsg| match m { ServerMsg::Pairing { state: PairState::Paired { conn }, .. } => Some(conn.clone()), _ => None };
+    let conn = wait(&mut v, paired).await;
+    assert_eq!(wait(&mut c, paired).await, conn);
+    assert_eq!((conn.a_chat.as_str(), conn.b_chat.as_str()), ("Docs FA", "Telas do FA"));
+
+    let vpub = pubkey_of(&mut c, "v@m.com").await;
+    v.tx.send(ClientMsg::Peer { conn: conn.id.clone(), text: seal(&cpub, "Botão fixo?".as_bytes()).unwrap() }).await.unwrap();
+    let text = wait(&mut c, |m| match m { ServerMsg::Peer { text, .. } => Some(text.clone()), _ => None }).await;
+    assert_eq!(open(&ck, &text).unwrap(), "Botão fixo?".as_bytes());
+    assert!(!vpub.is_empty());
+
+    c.tx.send(ClientMsg::End { conn: conn.id.clone() }).await.unwrap();
+    let ended = |m: &ServerMsg| matches!(m, ServerMsg::Ended { .. }).then_some(());
+    wait(&mut v, ended).await;
+    wait(&mut c, ended).await;
+}
+
+#[tokio::test]
+async fn ignoring_the_box_ends_in_no_answer() {
+    let (base, mail) = relay().await;
+    let (vk, ck) = (KeyPair::generate(), KeyPair::generate());
+    let mut v = login(&base, &mail, "v@m.com", &vk).await;
+    let mut c = login(&base, &mail, "c@m.com", &ck).await;
+    let cpub = pubkey_of(&mut v, "c@m.com").await;
+    v.tx.send(ClientMsg::Send { pkg: "p1".into(), to: "c@m.com".into(), kind: Kind::Pairing, from_chat: "x".into(),
+        summary: seal(&cpub, b"s").unwrap(), body: seal(&cpub, b"b").unwrap() }).await.unwrap();
+    wait(&mut c, |m| matches!(m, ServerMsg::Incoming { .. }).then_some(())).await;
+    c.tx.send(ClientMsg::Receipt { pkg: "p1".into(), stage: Stage::OnScreen }).await.unwrap();
+    let no_answer = |m: &ServerMsg| matches!(m, ServerMsg::Pairing { state: PairState::Failed { reason: FailReason::NoAnswer, .. }, .. }).then_some(());
+    wait(&mut v, no_answer).await;
+    wait(&mut c, no_answer).await;
+}
+
+async fn send_loose(base: &str, mail: &Capture, size: usize) -> (client::Session, client::Session) {
+    let (vk, ck) = (KeyPair::generate(), KeyPair::generate());
+    let mut v = login(base, mail, "v@m.com", &vk).await;
+    let c = login(base, mail, "c@m.com", &ck).await;
+    let cpub = pubkey_of(&mut v, "c@m.com").await;
+    v.tx.send(ClientMsg::Send { pkg: "big".into(), to: "c@m.com".into(), kind: Kind::Loose, from_chat: "x".into(),
+        summary: seal(&cpub, b"s").unwrap(), body: proto::seal::Sealed("b".repeat(size)) }).await.unwrap();
+    (v, c)
+}
+
+#[tokio::test]
+async fn a_17_mib_package_is_delivered() {
+    let (base, mail) = relay_with(T_BIG).await;
+    let (_v, mut c) = send_loose(&base, &mail, 17 * 1024 * 1024).await;
+    wait(&mut c, |m| matches!(m, ServerMsg::Incoming { .. }).then_some(())).await;
+}
+
+#[tokio::test]
+async fn a_21_mib_package_gets_too_large_and_the_session_survives() {
+    let (base, mail) = relay_with(T_BIG).await;
+    let (mut v, _c) = send_loose(&base, &mail, 21 * 1024 * 1024).await;
+    wait(&mut v, |m| matches!(m, ServerMsg::Error { code } if code == "too_large").then_some(())).await;
+    v.tx.send(ClientMsg::PubkeyOf { email: "c@m.com".into() }).await.unwrap();
+    wait(&mut v, |m| matches!(m, ServerMsg::Pubkey { .. }).then_some(())).await;
+}
+
+#[tokio::test]
+async fn token_in_the_query_string_is_refused() {
+    let (base, mail) = relay().await;
+    client::request_code(&base, "v@m.com").await.unwrap();
+    let code = mail.0.lock().unwrap()["v@m.com"].clone();
+    let token = client::verify(&base, "v@m.com", &code).await.unwrap();
+    let url = format!("{}/ws?token={token}", client::http_to_ws(&base));
+    assert!(tokio_tungstenite::connect_async(url).await.is_err());
+}
