@@ -18,7 +18,13 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
 base64 = "0.22"
+
+[target.'cfg(not(windows))'.dependencies]
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots"] }
+
+# on Windows SMTP uses the system TLS, so the relay builds there without a C crypto library
+[target.'cfg(windows)'.dependencies]
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls"] }
 
 [dev-dependencies]
 client = { path = "../client" }
