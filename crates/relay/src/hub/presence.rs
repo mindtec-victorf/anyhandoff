@@ -1,0 +1,104 @@
+//! Sessions, Hello, heartbeats, status and the one-device rule.
+use proto::msg::{ServerMsg, Status};
+
+use super::{Hub, Out, Sess, SessionId};
+
+impl Hub {
+    /// A new socket for `email`. An older session of the same email is kicked: one device per email.
+    pub fn connect(&mut self, now: u64, sid: SessionId, email: &str) -> Vec<Out> {
+        let mut out = vec![];
+        if let Some(old) = self.by_email.get(email).copied() {
+            out.push(Out::To(old, ServerMsg::Kicked));
+            out.push(Out::Close(old));
+            out.extend(self.drop_session(now, old));
+        }
+        self.sessions.insert(sid, Sess { email: email.into(), hello: false, last_seen: now });
+        self.by_email.insert(email.into(), sid);
+        out
+    }
+
+    pub fn disconnect(&mut self, now: u64, sid: SessionId) -> Vec<Out> { self.drop_session(now, sid) }
+
+    /// Sessions silent for longer than `offline_ms` are dropped.
+    pub fn tick(&mut self, now: u64) -> Vec<Out> {
+        let stale: Vec<SessionId> = self.sessions.iter()
+            .filter(|(_, s)| now.saturating_sub(s.last_seen) > self.t.offline_ms).map(|(sid, _)| *sid).collect();
+        let mut out = vec![];
+        for sid in stale { out.push(Out::Close(sid)); out.extend(self.drop_session(now, sid)); }
+        out
+    }
+
+    pub fn is_online(&self, email: &str, now: u64) -> bool {
+        self.session_of(email).and_then(|sid| self.sessions.get(&sid))
+            .is_some_and(|s| now.saturating_sub(s.last_seen) <= self.t.offline_ms)
+    }
+
+    pub fn status_of(&self, email: &str) -> Option<Status> {
+        self.session_of(email).map(|_| self.status.get(email).copied().unwrap_or(Status::Available))
+    }
+
+    pub(crate) fn hello(&mut self, sid: SessionId, email: &str, pubkey: &str, status: Status) -> Vec<Out> {
+        self.store.put_pubkey(email, pubkey);
+        self.status.insert(email.into(), status);
+        if let Some(s) = self.sessions.get_mut(&sid) { s.hello = true; }
+        vec![Out::To(sid, ServerMsg::Welcome { email: email.into(), conns: vec![] })]
+    }
+
+    /// Forgets a session; later tasks hook pending work here.
+    pub(crate) fn drop_session(&mut self, _now: u64, sid: SessionId) -> Vec<Out> {
+        if let Some(s) = self.sessions.remove(&sid) && self.by_email.get(&s.email) == Some(&sid) {
+            self.by_email.remove(&s.email);
+            self.status.remove(&s.email);
+        }
+        vec![]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proto::msg::{ClientMsg, ServerMsg, Status};
+
+    use crate::hub::testkit::{hub, join};
+    use crate::hub::{Out, SessionId};
+
+    #[test]
+    fn hello_is_answered_with_welcome() {
+        let mut h = hub();
+        let out = join(&mut h, 1, "alice@m.com", 0);
+        assert!(out.contains(&Out::To(SessionId(1), ServerMsg::Welcome { email: "alice@m.com".into(), conns: vec![] })));
+    }
+
+    #[test]
+    fn anything_before_hello_is_refused() {
+        let mut h = hub();
+        h.connect(0, SessionId(1), "v@m.com");
+        assert_eq!(h.handle(0, SessionId(1), ClientMsg::Heartbeat), vec![Out::To(SessionId(1), ServerMsg::Error { code: "hello_first".into() })]);
+    }
+
+    #[test]
+    fn second_device_kicks_the_first() {
+        let mut h = hub();
+        join(&mut h, 1, "v@m.com", 0);
+        let out = h.connect(10, SessionId(2), "v@m.com");
+        assert_eq!(out, vec![Out::To(SessionId(1), ServerMsg::Kicked), Out::Close(SessionId(1))]);
+    }
+
+    #[test]
+    fn silent_for_6s_means_offline() {
+        let mut h = hub();
+        join(&mut h, 1, "v@m.com", 0);
+        h.handle(3_000, SessionId(1), ClientMsg::Heartbeat);
+        h.tick(8_999);
+        assert!(h.is_online("v@m.com", 8_999));
+        h.tick(9_001);
+        assert!(!h.is_online("v@m.com", 9_001));
+    }
+
+    #[test]
+    fn dnd_status_is_remembered() {
+        let mut h = hub();
+        join(&mut h, 1, "c@m.com", 0);
+        h.handle(1, SessionId(1), ClientMsg::SetStatus { status: Status::Dnd });
+        assert_eq!(h.status_of("c@m.com"), Some(Status::Dnd));
+    }
+}

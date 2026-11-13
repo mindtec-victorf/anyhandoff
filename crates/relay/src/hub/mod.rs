@@ -1,0 +1,74 @@
+//! The relay's core: a pure state machine. Every call gets `now` in ms and returns what to send.
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use proto::msg::{ClientMsg, ServerMsg, Status};
+use proto::timing::Timings;
+
+use crate::store::Store;
+
+mod presence;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionId(pub u64);
+
+#[derive(Debug, PartialEq)]
+pub enum Out { To(SessionId, ServerMsg), Close(SessionId) }
+
+pub(crate) struct Sess { pub email: String, pub hello: bool, pub last_seen: u64 }
+
+pub struct Hub {
+    pub(crate) t: Timings,
+    pub(crate) store: Arc<dyn Store>,
+    pub(crate) sessions: HashMap<SessionId, Sess>,
+    pub(crate) by_email: HashMap<String, SessionId>,
+    pub(crate) status: HashMap<String, Status>,
+}
+
+pub(crate) fn err(sid: SessionId, code: &str) -> Out { Out::To(sid, ServerMsg::Error { code: code.into() }) }
+
+impl Hub {
+    pub fn new(t: Timings, store: Arc<dyn Store>) -> Hub {
+        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new() }
+    }
+
+    pub fn handle(&mut self, now: u64, sid: SessionId, msg: ClientMsg) -> Vec<Out> {
+        let Some(sess) = self.sessions.get_mut(&sid) else { return vec![] };
+        sess.last_seen = now;
+        if !sess.hello && !matches!(msg, ClientMsg::Hello { .. }) { return vec![err(sid, "hello_first")]; }
+        let email = sess.email.clone();
+        match msg {
+            ClientMsg::Hello { pubkey, status } => self.hello(sid, &email, &pubkey, status),
+            ClientMsg::Heartbeat => vec![],
+            ClientMsg::SetStatus { status } => { self.status.insert(email, status); vec![] }
+            _ => vec![err(sid, "unsupported")],
+        }
+    }
+
+    /// The live session of an email that said Hello, if any.
+    pub(crate) fn session_of(&self, email: &str) -> Option<SessionId> {
+        self.by_email.get(email).copied().filter(|sid| self.sessions.get(sid).is_some_and(|s| s.hello))
+    }
+}
+
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    use std::sync::Arc;
+
+    use proto::msg::{ClientMsg, Status};
+    use proto::seal::KeyPair;
+    use proto::timing::Timings;
+
+    use super::{Hub, Out, SessionId};
+    use crate::store::MemStore;
+
+    pub fn hub() -> Hub { Hub::new(Timings::default(), Arc::new(MemStore::default())) }
+
+    /// connect + Hello with a fresh key; returns everything both calls produced.
+    pub fn join(h: &mut Hub, sid: u64, email: &str, now: u64) -> Vec<Out> {
+        let mut out = h.connect(now, SessionId(sid), email);
+        out.extend(h.handle(now, SessionId(sid), ClientMsg::Hello { pubkey: KeyPair::generate().public_b64(), status: Status::Available }));
+        out
+    }
+}
