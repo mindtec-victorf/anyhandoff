@@ -1,0 +1,81 @@
+//! What the tray app and the MCP server say to the daemon, and the sealed package body.
+use proto::msg::{Kind, PairState};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileBlob { pub name: String, pub data_b64: String }
+
+/// Sealed into `ClientMsg::Send.body`; the summary is sealed apart as plain UTF-8.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PackageBody { pub message: String, pub files: Vec<FileBlob> }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LocalChat { pub name: String, pub session_id: String, pub busy: bool }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ConnView { pub id: String, pub peer: String, pub peer_chat: String, pub my_chat: String }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MailView { pub pkg: String, pub from: String, pub from_chat: String, pub kind: Kind, pub summary: String, pub at_ms: u64 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum LocalReq {
+    Login { email: String },
+    Code { email: String, code: String },
+    Logout,
+    SetDnd { on: bool },
+    ListChats,
+    OnScreen { pkg: String },
+    Busy { pkg: String },
+    Accept { pkg: String, chat: String },
+    SendLoose { to: String, message: String, files: Vec<String> },
+    Pair { to: String, summary: String, message: String, files: Vec<String>, my_chat: String },
+    ToMailbox { pkg: String },
+    Discard { pkg: String },
+    FetchMailbox,
+    OpenMail { pkg: String },
+    DiscardMail { pkg: String },
+    Say { conn: String, text: String },
+    End { conn: String },
+    Conns,
+    Take { from: Option<String>, my_chat: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum LocalEvent {
+    State { email: Option<String>, dnd: bool, conns: Vec<ConnView>, mailbox: usize },
+    CodeSent,
+    LoginError { code: String },
+    Incoming { pkg: String, from: String, from_chat: String, kind: Kind, summary: String, files: usize, from_mailbox: bool },
+    Chats { chats: Vec<LocalChat> },
+    Pairing { pkg: String, state: PairState },
+    Sent { pkg: String, to_mailbox: bool },
+    Mailbox { items: Vec<MailView> },
+    Delivered { pkg: String, chat: String },
+    DeliveryFailed { pkg: String, reason: String },
+    Taken { pkg: String, from: String, summary: String, message: String, paths: Vec<String> },
+    Ok,
+    Error { code: String },
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_req_round_trips() {
+        let r = LocalReq::Accept { pkg: "p1".into(), chat: "Telas do FA".into() };
+        let s = serde_json::to_string(&r).unwrap();
+        assert_eq!(s, r#"{"t":"accept","pkg":"p1","chat":"Telas do FA"}"#);
+        assert_eq!(serde_json::from_str::<LocalReq>(&s).unwrap(), r);
+    }
+
+    #[test]
+    fn package_body_round_trips() {
+        let b = PackageBody { message: "oi".into(), files: vec![FileBlob { name: "tela.png".into(), data_b64: "AAEC".into() }] };
+        assert_eq!(serde_json::from_str::<PackageBody>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    }
+}
