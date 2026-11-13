@@ -1,0 +1,14 @@
+/target
+/.superpowers
+# local spikes hold screenshots of a real desktop and a vendored clone; never commit them
+/spike
+/rune-spike
+
+# internal design notes and spikes
+docs/superpowers/
+docs/specs/
+docs/plans/
+prototype/
+prototypes/
+spike/
+*-spike/
