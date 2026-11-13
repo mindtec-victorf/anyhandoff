@@ -8,6 +8,7 @@ use proto::timing::Timings;
 use crate::store::Store;
 
 mod presence;
+mod conns;
 mod pairing;
 mod send;
 
@@ -58,7 +59,8 @@ impl Hub {
             ClientMsg::Busy { pkg } => self.busy(now, &email, &pkg),
             ClientMsg::Accept { pkg, chat } => self.accept(now, sid, &email, &pkg, chat),
             ClientMsg::ToMailbox { pkg } => self.to_mailbox(now, sid, &email, &pkg),
-            _ => vec![err(sid, "unsupported")],
+            ClientMsg::Peer { conn, text } => self.peer(sid, &email, &conn, text),
+            ClientMsg::End { conn } => self.end(sid, &email, &conn),
         }
     }
 

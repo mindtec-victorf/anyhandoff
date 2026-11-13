@@ -42,7 +42,7 @@ impl Hub {
         self.store.put_pubkey(email, pubkey);
         self.status.insert(email.into(), status);
         if let Some(s) = self.sessions.get_mut(&sid) { s.hello = true; }
-        vec![Out::To(sid, ServerMsg::Welcome { email: email.into(), conns: vec![] })]
+        vec![Out::To(sid, ServerMsg::Welcome { email: email.into(), conns: self.store.conns_of(email) })]
     }
 
     /// Forgets a session; later tasks hook pending work here.
