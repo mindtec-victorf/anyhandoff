@@ -1,0 +1,188 @@
+//! `handoff`: the terminal face of handoffd until the tray app exists.
+//!   handoff login <email>     sign in (asks for the emailed code)
+//!   handoff watch             show what arrives and accept it into a chat
+//!   handoff status            who is signed in, connections, mailbox
+//!   handoff dnd on|off        do not disturb
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use local::{LocalChat, LocalEvent, LocalReq};
+use proto::msg::{FailReason, Kind, PairState};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// "2" → the second chat; anything else (empty, 0, out of range, text) declines.
+pub fn pick(input: &str, chats: &[LocalChat]) -> Option<String> {
+    let n: usize = input.trim().parse().ok()?;
+    chats.get(n.checked_sub(1)?).map(|c| c.name.clone())
+}
+
+pub fn pairing_line(s: &PairState) -> String {
+    match s {
+        PairState::Calling => "chamando…".into(),
+        PairState::Delivered => "entregue, esperando aparecer na tela".into(),
+        PairState::OnScreen { remaining_ms } => format!("está vendo: {} s para aceitar", remaining_ms / 1000),
+        PairState::Paired { conn } => format!("pareado ({} ↔ {}), conexão {}", conn.a_chat, conn.b_chat, conn.id),
+        PairState::Failed { reason, in_mailbox } => {
+            let r = match reason {
+                FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe",
+                FailReason::NotShown => "o pedido não chegou à tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "limite de 3 conexões",
+            };
+            if *in_mailbox { format!("{r} (ficou na caixa postal)") } else { r.into() }
+        }
+    }
+}
+
+async fn open() -> anyhow::Result<Ws> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default();
+    let secret = std::fs::read_to_string(std::env::var_os("HANDOFF_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".handoff")).join("local.secret"))
+        .map_err(|_| anyhow::anyhow!("handoffd ainda não rodou neste PC (falta ~/.handoff/local.secret). Inicie o handoffd primeiro."))?;
+    let url = std::env::var("HANDOFF_LOCAL").unwrap_or_else(|_| "ws://127.0.0.1:8788/local".into());
+    let mut req = url.into_client_request()?;
+    req.headers_mut().insert("authorization", format!("Bearer {}", secret.trim()).parse()?);
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| anyhow::anyhow!("não achei o handoffd ({e}). Ele está rodando?"))?;
+    Ok(ws)
+}
+
+async fn send(ws: &mut Ws, r: &LocalReq) -> anyhow::Result<()> { ws.send(Message::Text(serde_json::to_string(r)?.into())).await?; Ok(()) }
+
+async fn next(ws: &mut Ws) -> anyhow::Result<LocalEvent> {
+    loop {
+        match ws.next().await {
+            Some(Ok(Message::Text(t))) => if let Ok(e) = serde_json::from_str(&t) { return Ok(e) },
+            Some(Ok(_)) => continue,
+            _ => anyhow::bail!("o handoffd fechou a conexão"),
+        }
+    }
+}
+
+fn print_state(e: &LocalEvent) {
+    if let LocalEvent::State { email, dnd, conns, mailbox } = e {
+        println!("Conta: {}{}", email.as_deref().unwrap_or("(não entrou)"), if *dnd { " · não perturbe" } else { "" });
+        println!("Conexões: {} de 3 · caixa postal: {mailbox}", conns.len());
+        for c in conns { println!("  {} · {} ({}) ↔ {}", c.id, c.peer, c.peer_chat, c.my_chat); }
+    }
+}
+
+async fn login(email: &str) -> anyhow::Result<()> {
+    let mut ws = open().await?;
+    send(&mut ws, &LocalReq::Login { email: email.into() }).await?;
+    loop {
+        match next(&mut ws).await? {
+            LocalEvent::CodeSent => break,
+            LocalEvent::LoginError { code } => anyhow::bail!("não deu para mandar o código: {code}"),
+            _ => {}
+        }
+    }
+    println!("Mandamos um código para {email}. Digite o código:");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    send(&mut ws, &LocalReq::Code { email: email.into(), code: line.trim().into() }).await?;
+    let done = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match next(&mut ws).await? {
+                e @ LocalEvent::State { email: Some(_), .. } => { print_state(&e); return Ok(()) }
+                LocalEvent::LoginError { code } => anyhow::bail!("código não aceito: {code}"),
+                _ => {}
+            }
+        }
+    }).await;
+    match done { Ok(r) => r, Err(_) => anyhow::bail!("o relay não respondeu em 15 s. Confira o endereço do relay.") }
+}
+
+async fn status() -> anyhow::Result<()> {
+    let mut ws = open().await?;
+    send(&mut ws, &LocalReq::Conns).await?;
+    loop { let e = next(&mut ws).await?; if matches!(e, LocalEvent::State { .. }) { print_state(&e); return Ok(()) } }
+}
+
+/// The incoming package waiting for a chat choice.
+struct Waiting { pkg: String, chats: Vec<LocalChat> }
+
+async fn watch() -> anyhow::Result<()> {
+    let mut ws = open().await?;
+    send(&mut ws, &LocalReq::Conns).await?;
+    println!("Esperando pacotes e pedidos… (Ctrl+C para sair)");
+    let mut stdin = BufReader::new(tokio::io::stdin()).lines();
+    let mut waiting: Option<Waiting> = None;
+    let mut pending_pkg: Option<String> = None;
+    loop {
+        tokio::select! {
+            ev = next(&mut ws) => match ev? {
+                e @ LocalEvent::State { .. } => print_state(&e),
+                LocalEvent::Incoming { pkg, from, from_chat, kind, summary, files, from_mailbox } => {
+                    println!("\n━━ {} quer se conectar ━━", from.split('@').next().unwrap_or(&from));
+                    println!("{summary}");
+                    println!("de: {from} · chat: {from_chat} · {files} arquivo(s){}", if from_mailbox { " · da caixa postal" } else { "" });
+                    if kind == Kind::Pairing && !from_mailbox { send(&mut ws, &LocalReq::OnScreen { pkg: pkg.clone() }).await?; }
+                    pending_pkg = Some(pkg);
+                    send(&mut ws, &LocalReq::ListChats).await?;
+                }
+                LocalEvent::Chats { chats } => if let Some(pkg) = pending_pkg.take() {
+                    if chats.is_empty() { println!("Nenhum chat do Claude aberto neste PC. Abra um chat e use \"pega o pacote\"."); continue }
+                    println!("Entregar em qual chat? (número + Enter; só Enter ignora)");
+                    for (i, c) in chats.iter().enumerate() { println!("  {}. {}{}", i + 1, c.name, if c.busy { " (ocupado)" } else { "" }); }
+                    waiting = Some(Waiting { pkg, chats });
+                },
+                LocalEvent::Pairing { state, .. } => println!("· pareamento: {}", pairing_line(&state)),
+                LocalEvent::Delivered { chat, .. } => println!("✓ entregue em {chat}"),
+                LocalEvent::DeliveryFailed { reason, .. } => println!("✗ a entrega falhou: {reason}"),
+                LocalEvent::Sent { to_mailbox, .. } => println!("· enviado{}", if to_mailbox { " (caixa postal)" } else { "" }),
+                LocalEvent::Error { code } => println!("! {code}"),
+                _ => {}
+            },
+            line = stdin.next_line() => {
+                let Some(line) = line? else { return Ok(()) };
+                if let Some(w) = waiting.take() {
+                    match pick(&line, &w.chats) {
+                        Some(chat) => { println!("Aceito → {chat}"); send(&mut ws, &LocalReq::Accept { pkg: w.pkg, chat }).await?; }
+                        None => println!("Ignorado."),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let r = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["login", email] => login(email).await,
+        ["watch"] => watch().await,
+        ["status"] => status().await,
+        ["dnd", on @ ("on" | "off")] => async {
+            let mut ws = open().await?;
+            send(&mut ws, &LocalReq::SetDnd { on: on == "on" }).await?;
+            loop { let e = next(&mut ws).await?; if matches!(e, LocalEvent::State { .. }) { print_state(&e); return Ok(()) } }
+        }.await,
+        _ => { eprintln!("uso: handoff login <email> | watch | status | dnd on|off"); std::process::exit(2) }
+    };
+    if let Err(e) = r { eprintln!("{e}"); std::process::exit(1) }
+}
+
+#[cfg(test)]
+mod tests {
+    use local::LocalChat;
+    use proto::msg::{FailReason, PairState};
+
+    use super::*;
+
+    fn chats() -> Vec<LocalChat> { ["Docs FA", "Telas do FA"].iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false }).collect() }
+
+    #[test]
+    fn a_number_picks_a_chat_and_anything_else_declines() {
+        assert_eq!(pick("2", &chats()), Some("Telas do FA".to_string()));
+        assert_eq!(pick(" 1 ", &chats()), Some("Docs FA".to_string()));
+        for no in ["", "0", "3", "x"] { assert_eq!(pick(no, &chats()), None, "{no}"); }
+    }
+
+    #[test]
+    fn pairing_states_read_in_portuguese() {
+        assert_eq!(pairing_line(&PairState::OnScreen { remaining_ms: 30_000 }), "está vendo: 30 s para aceitar");
+        assert_eq!(pairing_line(&PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: false }), "não respondeu");
+    }
+}

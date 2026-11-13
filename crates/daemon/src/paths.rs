@@ -11,7 +11,8 @@ pub struct Paths { pub root: PathBuf }
 
 impl Paths {
     pub fn new(root: PathBuf) -> Paths { Paths { root } }
-    pub fn home() -> Paths { Paths::new(home_dir().join(".handoff")) }
+    /// `HANDOFF_DIR`, else `~/.handoff`. The override lets two daemons share one machine (tests, demos).
+    pub fn home() -> Paths { Paths::new(std::env::var_os("HANDOFF_DIR").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".handoff"))) }
     pub fn inbox(&self, pkg: &str) -> PathBuf { self.root.join("inbox").join(safe_file_name(pkg)) }
     pub fn file(&self, name: &str) -> PathBuf { self.root.join(name) }
 
