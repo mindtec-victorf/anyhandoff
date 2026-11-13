@@ -21,4 +21,5 @@ base64 = "0.22"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots"] }
 
 [dev-dependencies]
+client = { path = "../client" }
 tempfile = "3"
