@@ -8,6 +8,12 @@ use proto::timing::Timings;
 use crate::store::Store;
 
 mod presence;
+mod send;
+
+impl Hub {
+    /// Pairing arrives in a later step of the plan; until then it is refused.
+    pub(crate) fn start_pairing(&mut self, _now: u64, sid: SessionId, _p: send::Package) -> Vec<Out> { vec![err(sid, "unsupported")] }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(pub u64);
@@ -23,13 +29,15 @@ pub struct Hub {
     pub(crate) sessions: HashMap<SessionId, Sess>,
     pub(crate) by_email: HashMap<String, SessionId>,
     pub(crate) status: HashMap<String, Status>,
+    /// Pairing requests opened from the mailbox: pkg → (from, from_chat, to). Accepting them has no deadline.
+    pub(crate) opened: HashMap<String, (String, String, String)>,
 }
 
 pub(crate) fn err(sid: SessionId, code: &str) -> Out { Out::To(sid, ServerMsg::Error { code: code.into() }) }
 
 impl Hub {
     pub fn new(t: Timings, store: Arc<dyn Store>) -> Hub {
-        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new() }
+        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new(), opened: HashMap::new() }
     }
 
     pub fn handle(&mut self, now: u64, sid: SessionId, msg: ClientMsg) -> Vec<Out> {
@@ -41,6 +49,12 @@ impl Hub {
             ClientMsg::Hello { pubkey, status } => self.hello(sid, &email, &pubkey, status),
             ClientMsg::Heartbeat => vec![],
             ClientMsg::SetStatus { status } => { self.status.insert(email, status); vec![] }
+            ClientMsg::PubkeyOf { email: who } => self.pubkey_of(sid, &who),
+            ClientMsg::Send { pkg, to, kind, from_chat, summary, body } =>
+                self.send(now, sid, send::Package { pkg, from: email, to, kind, from_chat, summary, body }),
+            ClientMsg::FetchMailbox => self.fetch_mailbox(sid, &email),
+            ClientMsg::OpenMail { pkg } => self.open_mail(sid, &email, &pkg),
+            ClientMsg::DiscardMail { pkg } => self.discard_mail(sid, &email, &pkg),
             _ => vec![err(sid, "unsupported")],
         }
     }
