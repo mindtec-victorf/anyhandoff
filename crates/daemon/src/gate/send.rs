@@ -1,0 +1,173 @@
+//! Asking for a pairing, loose sends, and telling the asking chat how it ended.
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use local::{FileBlob, LocalEvent, PackageBody};
+use proto::msg::{ClientMsg, FailReason, Kind, PairState, Status};
+use proto::seal::seal;
+use proto::timing::MAX_SEALED_BYTES;
+
+use super::{Action, Gate, Outgoing};
+
+fn reason_pt(r: FailReason) -> &'static str {
+    match r {
+        FailReason::Offline => "está offline",
+        FailReason::Busy => "está ocupado",
+        FailReason::Dnd => "está em não perturbe — ficou na caixa postal",
+        FailReason::NotShown => "o pedido não chegou à tela dele",
+        FailReason::NoAnswer => "não respondeu em 30 s",
+        FailReason::Limit => "limite de 3 conexões atingido",
+    }
+}
+
+impl Gate {
+    pub(crate) fn set_dnd(&mut self, on: bool) -> Vec<Action> {
+        self.dnd = on;
+        vec![Action::Relay(ClientMsg::SetStatus { status: if on { Status::Dnd } else { Status::Available } }), Action::Ui(self.state_event())]
+    }
+
+    /// Reads the files now (so a bad path fails at once), then sends when the recipient's key is known.
+    pub(crate) fn request(&mut self, to: String, kind: Kind, from_chat: String, summary: String, message: String, files: Vec<String>) -> Vec<Action> {
+        let mut blobs = vec![];
+        for f in &files {
+            let Ok(data) = std::fs::read(f) else { return vec![Action::Ui(LocalEvent::Error { code: format!("file_not_found:{f}") })] };
+            let name = std::path::Path::new(f).file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            blobs.push(FileBlob { name, data_b64: B64.encode(data) });
+        }
+        let o = Outgoing { pkg: uuid::Uuid::new_v4().to_string(), to: to.clone(), kind, from_chat, summary, body: PackageBody { message, files: blobs } };
+        if kind == Kind::Pairing { self.origin.insert(o.pkg.clone(), (o.from_chat.clone(), to.clone())); }
+        let mut out = vec![Action::Ui(LocalEvent::Ok)];
+        match self.pubkeys.get(&to).cloned() {
+            Some(k) => out.extend(self.seal_and_send(o, &k)),
+            None => {
+                let first = !self.waiting_key.contains_key(&to);
+                self.waiting_key.entry(to.clone()).or_default().push(o);
+                if first { out.push(Action::Relay(ClientMsg::PubkeyOf { email: to })); }
+            }
+        }
+        out
+    }
+
+    fn seal_and_send(&mut self, o: Outgoing, key: &str) -> Vec<Action> {
+        let body = serde_json::to_vec(&o.body).expect("package body json");
+        let (Ok(summary), Ok(body)) = (seal(key, o.summary.as_bytes()), seal(key, &body)) else {
+            self.origin.remove(&o.pkg);
+            return vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })];
+        };
+        if summary.0.len() + body.0.len() > MAX_SEALED_BYTES {
+            self.origin.remove(&o.pkg);
+            return vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })];
+        }
+        vec![Action::Relay(ClientMsg::Send { pkg: o.pkg, to: o.to, kind: o.kind, from_chat: o.from_chat, summary, body })]
+    }
+
+    pub(crate) fn got_pubkey(&mut self, email: String, pubkey: Option<String>) -> Vec<Action> {
+        let waiting = self.waiting_key.remove(&email).unwrap_or_default();
+        let Some(k) = pubkey else {
+            for o in &waiting { self.origin.remove(&o.pkg); }
+            return waiting.iter().map(|_| Action::Ui(LocalEvent::Error { code: "unknown_recipient".into() })).collect();
+        };
+        self.pubkeys.insert(email, k.clone());
+        waiting.into_iter().flat_map(|o| self.seal_and_send(o, &k)).collect()
+    }
+
+    pub(crate) fn pairing_update(&mut self, pkg: String, state: PairState) -> Vec<Action> {
+        let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), state: state.clone() })];
+        let final_text = match &state {
+            PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, use handoff_say com conn={}.", conn.b, conn.b_chat, conn.id)),
+            PairState::Failed { reason, .. } => self.origin.get(&pkg).map(|(_, peer)| format!("O pareamento com {peer} não aconteceu: {}.", reason_pt(*reason))),
+            _ => None,
+        };
+        if let (Some(text), Some((chat, _))) = (final_text, self.origin.get(&pkg).cloned()) {
+            self.origin.remove(&pkg);
+            out.push(Action::Deliver { pkg: None, sender: "Handoff".into(), chat, text });
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use local::{LocalEvent, LocalReq};
+    use proto::msg::{ClientMsg, Conn, FailReason, Kind, PairState, ServerMsg, Status};
+    use proto::seal::{KeyPair, open};
+    use proto::timing::MAX_SEALED_BYTES;
+
+    use crate::gate::testkit::gate;
+    use crate::gate::{Action, Gate};
+
+    fn pair(files: Vec<String>) -> LocalReq {
+        LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files, my_chat: "Docs FA".into() }
+    }
+    fn sent(out: &[Action]) -> Option<&ClientMsg> {
+        out.iter().find_map(|a| match a { Action::Relay(m @ ClientMsg::Send { .. }) => Some(m), _ => None })
+    }
+    fn with_key(g: &mut Gate, dest: &KeyPair) -> Vec<Action> {
+        g.on_relay(ServerMsg::Pubkey { email: "c@m.com".into(), pubkey: Some(dest.public_b64()) })
+    }
+
+    #[test]
+    fn pair_waits_for_the_pubkey_then_sends_sealed() {
+        let (_d, mut g) = gate();
+        let dest = KeyPair::generate();
+        let out = g.on_local(pair(vec![]));
+        assert!(out.contains(&Action::Relay(ClientMsg::PubkeyOf { email: "c@m.com".into() })));
+        assert!(sent(&out).is_none());
+        let out = with_key(&mut g, &dest);
+        let Some(ClientMsg::Send { kind, from_chat, summary, .. }) = sent(&out) else { panic!("{out:?}") };
+        assert_eq!((*kind, from_chat.as_str()), (Kind::Pairing, "Docs FA"));
+        assert_eq!(open(&dest, summary).unwrap(), b"Vamos colaborar");
+    }
+
+    #[test]
+    fn missing_file_is_refused_before_anything_is_sent() {
+        let (_d, mut g) = gate();
+        let out = g.on_local(pair(vec!["/nao/existe".into()]));
+        assert_eq!(out, vec![Action::Ui(LocalEvent::Error { code: "file_not_found:/nao/existe".into() })]);
+    }
+
+    #[test]
+    fn oversized_files_are_refused() {
+        let (dir, mut g) = gate();
+        let big = dir.path().join("big.bin");
+        std::fs::write(&big, vec![0u8; MAX_SEALED_BYTES + 1]).unwrap();
+        g.on_local(pair(vec![big.display().to_string()]));
+        let out = with_key(&mut g, &KeyPair::generate());
+        assert!(out.contains(&Action::Ui(LocalEvent::Error { code: "too_large".into() })));
+        assert!(sent(&out).is_none());
+    }
+
+    #[test]
+    fn final_pairing_state_is_told_to_the_chat_that_asked() {
+        let (_d, mut g) = gate();
+        g.on_local(pair(vec![]));
+        let out = with_key(&mut g, &KeyPair::generate());
+        let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!() };
+        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: false } });
+        let told = out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "Handoff" && chat == "Docs FA" && text.contains("não respondeu em 30 s")));
+        assert!(told, "{out:?}");
+        let conn = Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas do FA".into() };
+        // the key is cached now: the second request goes out at once
+        let out = g.on_local(pair(vec![]));
+        let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!("{out:?}") };
+        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Paired { conn } });
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { text, .. } if text.contains("conn=k1"))));
+    }
+
+    #[test]
+    fn dnd_toggle_reaches_the_relay() {
+        let (_d, mut g) = gate();
+        let out = g.on_local(LocalReq::SetDnd { on: true });
+        assert!(out.contains(&Action::Relay(ClientMsg::SetStatus { status: Status::Dnd })));
+        assert!(out.iter().any(|a| matches!(a, Action::Ui(LocalEvent::State { dnd: true, .. }))));
+    }
+
+    #[test]
+    fn loose_send_has_a_summary_from_the_message() {
+        let (_d, mut g) = gate();
+        let dest = KeyPair::generate();
+        g.on_local(LocalReq::SendLoose { to: "c@m.com".into(), message: "x".repeat(200), files: vec![] });
+        let out = with_key(&mut g, &dest);
+        let Some(ClientMsg::Send { kind, summary, .. }) = sent(&out) else { panic!() };
+        assert_eq!(*kind, Kind::Loose);
+        assert_eq!(open(&dest, summary).unwrap().len(), 80);
+    }
+}
