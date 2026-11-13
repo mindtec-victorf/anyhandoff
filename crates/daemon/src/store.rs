@@ -1,7 +1,6 @@
 //! The daemon's own files: keys, login token, local secret, config and state.
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
 use proto::msg::Conn;
@@ -32,9 +31,14 @@ impl DaemonStore {
     /// Secrets are written 0600 from the first byte.
     fn write_private(&self, name: &str, data: &str) {
         let p = self.paths.file(name);
-        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p).expect("write daemon file");
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let mut f = opts.open(&p).expect("write daemon file");
         f.write_all(data.as_bytes()).expect("write daemon file");
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).expect("chmod daemon file");
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).expect("chmod daemon file"); }
     }
 
     pub fn keys(&self) -> KeyPair {
@@ -64,13 +68,16 @@ impl DaemonStore {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
     use crate::paths::Paths;
 
+    #[cfg(unix)]
     fn mode(p: &std::path::Path) -> u32 { std::fs::metadata(p).unwrap().permissions().mode() & 0o777 }
 
+    #[cfg(unix)]
     #[test]
     fn secrets_are_private_files() {
         let dir = tempfile::tempdir().unwrap();

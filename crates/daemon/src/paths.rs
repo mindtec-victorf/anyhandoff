@@ -1,7 +1,6 @@
 //! Where the daemon keeps things, and how incoming files land on disk.
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -12,18 +11,28 @@ pub struct Paths { pub root: PathBuf }
 
 impl Paths {
     pub fn new(root: PathBuf) -> Paths { Paths { root } }
-    pub fn home() -> Paths { Paths::new(PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".handoff")) }
+    pub fn home() -> Paths { Paths::new(home_dir().join(".handoff")) }
     pub fn inbox(&self, pkg: &str) -> PathBuf { self.root.join("inbox").join(safe_file_name(pkg)) }
     pub fn file(&self, name: &str) -> PathBuf { self.root.join(name) }
 
     /// Creates the state folder and the inbox, both private to the user.
     pub fn ensure(&self) -> io::Result<()> {
-        for d in [self.root.clone(), self.root.join("inbox")] {
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(&d)?;
-            fs::set_permissions(&d, fs::Permissions::from_mode(0o700))?;
-        }
+        for d in [self.root.clone(), self.root.join("inbox")] { private_dir(&d)?; }
         Ok(())
     }
+}
+
+/// The user's home: $HOME on Linux/WSL, %USERPROFILE% on Windows.
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Creates `d`; on Unix only its owner can enter it. Windows profile folders are already private to the user.
+pub fn private_dir(d: &Path) -> io::Result<()> {
+    fs::create_dir_all(d)?;
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; fs::set_permissions(d, fs::Permissions::from_mode(0o700))?; }
+    Ok(())
 }
 
 /// `alice@example.com` + `Telas do FA` → `alice: Telas do FA`.
@@ -40,7 +49,7 @@ pub fn safe_file_name(raw: &str) -> String {
 /// Writes every file of a package into `inbox/<pkg>/`; a repeated name gets " (2)", " (3)"...
 pub fn write_package(paths: &Paths, pkg: &str, body: &PackageBody) -> io::Result<Vec<PathBuf>> {
     let dir = paths.inbox(pkg);
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    private_dir(&dir)?;
     let mut out = vec![];
     for f in &body.files {
         let name = safe_file_name(&f.name);
