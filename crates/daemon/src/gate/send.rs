@@ -76,6 +76,12 @@ impl Gate {
             PairState::Failed { reason, .. } => self.origin.get(&pkg).map(|(_, peer)| format!("O pareamento com {peer} não aconteceu: {}.", reason_pt(*reason))),
             _ => None,
         };
+        if let PairState::Paired { conn } = &state {
+            // either side of the pairing keeps the link: the asker under its asking chat, the accepter under its chosen chat
+            let mine = self.origin.get(&pkg).map(|(c, _)| c.clone()).or_else(|| self.accepted.get(&pkg).cloned());
+            if let Some(my_chat) = mine { self.link(conn.clone(), my_chat); out.push(Action::Ui(self.state_event())); }
+            if let Some(chat) = self.accepted.remove(&pkg) { out.extend(self.deliver_received(&pkg, &chat, Some(conn))); }
+        }
         if let (Some(text), Some((chat, _))) = (final_text, self.origin.get(&pkg).cloned()) {
             self.origin.remove(&pkg);
             out.push(Action::Deliver { pkg: None, sender: "Handoff".into(), chat, text });

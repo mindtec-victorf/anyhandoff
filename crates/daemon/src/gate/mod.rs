@@ -3,12 +3,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use local::{ConnView, LocalEvent, LocalReq, PackageBody};
-use proto::msg::{ClientMsg, Kind, ServerMsg};
+use proto::msg::{ClientMsg, Kind, ServerMsg, Stage};
 use proto::seal::KeyPair;
 
 use crate::ports::Agents;
 use crate::store::{DaemonState, DaemonStore};
 
+mod receive;
 mod send;
 
 #[derive(Debug, PartialEq)]
@@ -34,6 +35,11 @@ pub struct Gate {
     pub(crate) waiting_key: HashMap<String, Vec<Outgoing>>,
     /// pkg → (my chat that asked, peer email): where a pairing outcome goes.
     pub(crate) origin: HashMap<String, (String, String)>,
+    pub(crate) received: HashMap<String, receive::Received>,
+    /// Arrival order, newest last, for "take the package".
+    pub(crate) order: Vec<String>,
+    /// pkg → local chat chosen when accepting a pairing.
+    pub(crate) accepted: HashMap<String, String>,
 }
 
 impl Gate {
@@ -41,7 +47,7 @@ impl Gate {
         let keys = store.keys();
         let state = store.state();
         let email = store.config().email;
-        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new() }
+        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new() }
     }
 
     pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
@@ -53,6 +59,16 @@ impl Gate {
                 self.request(to, Kind::Loose, "Handoff".into(), summary, message, files)
             }
             LocalReq::Conns => vec![Action::Ui(self.state_event())],
+            LocalReq::OnScreen { pkg } => vec![Action::Relay(ClientMsg::Receipt { pkg, stage: Stage::OnScreen })],
+            LocalReq::Busy { pkg } => vec![Action::Relay(ClientMsg::Busy { pkg })],
+            LocalReq::ListChats => vec![Action::Ui(LocalEvent::Chats { chats: self.agents.list() })],
+            LocalReq::Accept { pkg, chat } => self.accept(pkg, chat),
+            LocalReq::FetchMailbox => vec![Action::Relay(ClientMsg::FetchMailbox)],
+            LocalReq::OpenMail { pkg } => vec![Action::Relay(ClientMsg::OpenMail { pkg })],
+            LocalReq::DiscardMail { pkg } => { self.mailbox = self.mailbox.saturating_sub(1); vec![Action::Relay(ClientMsg::DiscardMail { pkg })] }
+            LocalReq::ToMailbox { pkg } => vec![Action::Relay(ClientMsg::ToMailbox { pkg })],
+            LocalReq::Discard { .. } => vec![Action::Ui(LocalEvent::Ok)],
+            LocalReq::Take { from, .. } => self.take(from),
             _ => vec![Action::Ui(LocalEvent::Error { code: "unsupported".into() })],
         }
     }
@@ -63,11 +79,19 @@ impl Gate {
             ServerMsg::Pairing { pkg, state } => self.pairing_update(pkg, state),
             ServerMsg::Sent { pkg, to_mailbox } => vec![Action::Ui(LocalEvent::Sent { pkg, to_mailbox })],
             ServerMsg::Error { code } => vec![Action::Ui(LocalEvent::Error { code })],
+            ServerMsg::Incoming { pkg, from, from_chat, kind, summary, body, from_mailbox } => self.incoming(pkg, from, from_chat, kind, &summary, &body, from_mailbox),
+            ServerMsg::Mailbox { items } => self.mailbox_list(items),
             _ => vec![],
         }
     }
 
-    pub fn on_delivery(&mut self, _pkg: Option<String>, _chat: String, _result: Result<(), String>) -> Vec<Action> { vec![] }
+    pub fn on_delivery(&mut self, pkg: Option<String>, chat: String, result: Result<(), String>) -> Vec<Action> {
+        let Some(pkg) = pkg else { return vec![] };
+        match result {
+            Ok(()) => { self.state.delivered.push(pkg.clone()); self.store.set_state(&self.state); vec![Action::Ui(LocalEvent::Delivered { pkg, chat })] }
+            Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg, reason })],
+        }
+    }
 
     pub(crate) fn state_event(&self) -> LocalEvent {
         let me = self.email.clone().unwrap_or_default();
