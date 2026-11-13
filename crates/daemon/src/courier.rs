@@ -51,7 +51,7 @@ pub fn parse_agents(json: &str) -> Vec<LocalChat> {
         .collect()
 }
 
-fn home() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())) }
+fn home() -> PathBuf { crate::paths::home_dir() }
 
 pub struct ClaudeAgents { pub bin: PathBuf }
 impl Agents for ClaudeAgents {

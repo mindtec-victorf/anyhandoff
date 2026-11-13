@@ -65,8 +65,9 @@ pub fn render(tool: &str, ev: &LocalEvent) -> String {
 }
 
 async fn ask_daemon(req: LocalReq) -> anyhow::Result<LocalEvent> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    let secret = std::fs::read_to_string(format!("{home}/.handoff/local.secret"))?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default();
+    let secret = std::fs::read_to_string(std::env::var_os("HANDOFF_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".handoff")).join("local.secret"))
+        .map_err(|_| anyhow::anyhow!("Handoff is not set up on this PC (no ~/.handoff/local.secret): start handoffd once"))?;
     let url = std::env::var("HANDOFF_LOCAL").unwrap_or_else(|_| "ws://127.0.0.1:8788/local".into());
     let mut r = url.into_client_request()?;
     r.headers_mut().insert("authorization", format!("Bearer {}", secret.trim()).parse()?);

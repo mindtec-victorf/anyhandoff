@@ -10,5 +10,12 @@ anyhow = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
+
+# Windows uses its own TLS (schannel): building there needs no C crypto library
+[target.'cfg(not(windows))'.dependencies]
 tokio-tungstenite = { version = "0.26", features = ["connect", "rustls-tls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+tokio-tungstenite = { version = "0.26", features = ["connect", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
