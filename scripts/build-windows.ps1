@@ -11,6 +11,7 @@ if (Test-Path "$Destino\.git") { git -c safe.directory=* -C $Destino pull --ff-o
 Set-Location $Destino
 cargo +stable build --release -p relay -p daemon -p cli -p mcp
 New-Item -ItemType Directory -Force dist | Out-Null
+& .\scripts\rune-fork.ps1 -Source $(if (Test-Path "$env:USERPROFILE\dev\agent-handoff\rune\.git") { "$env:USERPROFILE\dev\agent-handoff\rune" } else { "https://github.com/anomalyco/rune" })
 cargo +stable build --release --manifest-path tray\Cargo.toml
 "relay","handoffd","handoff","handoff-mcp" | ForEach-Object { Copy-Item "target\release\$_.exe" dist\ -Force }
 Copy-Item tray\target\release\handoff-tray.exe dist\ -Force

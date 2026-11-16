@@ -20,6 +20,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 futures-util = "0.3"
 tokio-tungstenite = "0.26"
 
+# Rune with Handoff's tray patch (set_icon, secondary click, icon rect): scripts/rune-fork.ps1 makes vendor/rune
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = "vendor/rune/crates/rune" }
+
 # Rune's own patches, from the same commit: an app that builds Rune must patch these too
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
