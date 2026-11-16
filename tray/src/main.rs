@@ -5,12 +5,14 @@ use std::sync::mpsc as std_mpsc;
 
 use handoff_tray::{DropZone, H, SCREEN, State, W, ZONE, drop_view, link, on_key, poll, shell_thread, views};
 use rune::{App, AppSpec, RunOptions, WindowOptions, WindowSpec};
-use trayui::ui::Action;
 
 fn main() {
     let spec = AppSpec { poll: Some(poll), on_key: Some(on_key), min_size: Some((W, H)), ..AppSpec::new("Handoff", (W, H), State::new, views::view) };
     // clicking elsewhere closes a menu or panel (`Action::Blur`)
-    let app = App::new(spec).keep_running().on_focus(|s, focused, _| { handoff_tray::trace(&format!("{:.2} focus {focused}", s.t)); s.focused = focused; if !focused { s.act(Action::Blur) } });
+    let app = App::new(spec).keep_running().on_focus(|s, focused, _| {
+        handoff_tray::trace(&format!("{:.2} focus {focused}", s.now()));
+        if s.focus_changed(focused, s.now()) && let Some(h) = &s.handle { h.focus() }
+    });
     let handle = app.handle();
     let zone_app = App::new(AppSpec::new("Handoff drop", (ZONE, ZONE), DropZone::default, drop_view)).keep_running();
     let zone = zone_app.handle();
@@ -18,7 +20,7 @@ fn main() {
     let (sh_tx, sh_rx) = std_mpsc::channel();
     shell_thread(sh_rx, handle.clone(), zone.clone());
     let out = link::start(handle.clone());
-    handle.update(move |s, _| { s.out = Some(out); s.shell = Some(sh_tx); s.after(); });
+    { let me = handle.clone(); handle.update(move |s, _| { s.out = Some(out); s.shell = Some(sh_tx); s.handle = Some(me); s.after(); }); }
     rune::run_windows_with_args(RunOptions::default(), Vec::<String>::new(), move |displays| {
         if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
             let _ = SCREEN.set((d.scale, (d.position.0, d.position.1, d.size.0, d.size.1)));

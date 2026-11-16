@@ -53,7 +53,7 @@ pub fn start(handle: AppHandle<State>) -> mpsc::UnboundedSender<LocalReq> {
                     tokio::select! {
                         m = stream.next() => match m {
                             Some(Ok(Message::Text(t))) => if let Ok(ev) = serde_json::from_str::<LocalEvent>(&t) {
-                                handle.update(move |s, tx| { let r = s.ui.on_event(ev, s.t); s.send(r); s.after(); moving(tx); });
+                                handle.update(move |s, tx| { s.t = s.now(); let r = s.ui.on_event(ev, s.t); s.send(r); s.after(); moving(tx); });
                             },
                             Some(Ok(_)) => {}
                             _ => break,

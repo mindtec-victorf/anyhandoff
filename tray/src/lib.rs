@@ -39,6 +39,12 @@ pub struct State {
     pub fx: Fx,
     /// The box has the keyboard focus (the window's `on_focus`).
     pub focused: bool,
+    /// The app's own clock: it runs while the window is hidden, unlike the frames.
+    epoch: std::time::Instant,
+    /// When the box last became visible.
+    opened_at: Option<f64>,
+    /// This app's handle, to take the focus back.
+    pub handle: Option<AppHandle<State>>,
     settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
@@ -143,14 +149,28 @@ impl State {
         let settings = Settings::load(&settings_file());
         let mut ui = Ui::new(contacts.clone());
         ui.hue = settings.hue;
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
         if let Some(out) = &self.out { for r in reqs { let _ = out.send(r); } }
     }
 
+    /// Seconds since the app started, from its own clock.
+    pub fn now(&self) -> f64 { self.epoch.elapsed().as_secs_f64() }
+
+    /// The window's focus moved. Returns whether to take it back: Explorer grabs the focus
+    /// ~50 ms after a tray click opens the box, which must not count as clicking elsewhere.
+    pub fn focus_changed(&mut self, focused: bool, now: f64) -> bool {
+        self.focused = focused;
+        if focused { return false }
+        if self.opened_at.is_some_and(|o| now - o < 0.6) { return true }
+        self.act(Action::Blur);
+        false
+    }
+
     pub fn act(&mut self, a: Action) {
+        self.t = self.now();
         trace(&format!("{:.2} act {:?}", self.t, a));
         if let Action::DropHover(over) = &a { self.fx.hole.set_over(*over) }
         let before = files_in(&self.ui.screen);
@@ -166,6 +186,7 @@ impl State {
     pub fn after(&mut self) {
         self.sync_edits();
         let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue };
+        if self.last.is_none_or(|l| !l.visible) && now.visible { self.opened_at = Some(self.t) }
         if self.last != Some(now) {
             self.last = Some(now);
             if let Some(sh) = &self.shell { let _ = sh.send(now); }
@@ -239,7 +260,9 @@ impl State {
     }
 }
 
-pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, _frame: f64, tx: &mut Tx) -> bool {
+    // the app's own clock: the frame clock stops while the window is hidden
+    let now = s.now();
     s.t = now;
     let r = s.ui.tick(now);
     s.send(r);
