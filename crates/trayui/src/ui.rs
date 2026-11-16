@@ -37,7 +37,7 @@ pub enum Screen {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    TrayClick, Accept, Ignore, Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
+    TrayClick, Accept, Ignore, Hover(bool), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
 }
@@ -181,6 +181,7 @@ impl Ui {
                 out.extend(self.next());
                 out
             }
+            Action::Hover(on) => { if let Screen::Incoming { hover, .. } = &mut self.screen { *hover = on; } vec![] }
             Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
             Action::Ignore => if self.busy_with_request() { self.next() } else { vec![] },
             Action::TrayClick => {
@@ -507,5 +508,15 @@ mod tests {
         let c = |app| LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false, app };
         assert_eq!(chat_label(&c(true)), "Docs FA · app");
         assert_eq!(chat_label(&c(false)), "Docs FA · terminal");
+    }
+
+    #[test]
+    fn hovering_the_request_shows_its_buttons() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::Hover(true), 1.1);
+        assert!(matches!(u.screen, Screen::Incoming { hover: true, .. }));
+        u.act(Action::Hover(false), 1.2);
+        assert!(matches!(u.screen, Screen::Incoming { hover: false, .. }));
     }
 }

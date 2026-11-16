@@ -77,3 +77,24 @@ fn text_fields_start_empty_each_time() {
     s.act(Action::Accept);
     assert_eq!(s.query.text, "");
 }
+
+fn incoming_pairing(pkg: &str) -> LocalEvent {
+    LocalEvent::Incoming { pkg: pkg.into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind: Kind::Pairing, summary: "Oi".into(), files: 0, from_mailbox: false }
+}
+
+#[test]
+fn closing_stops_the_frames() {
+    let (mut s, _rx) = signed_in();
+    s.ui.on_event(incoming_pairing("p1"), 0.0);
+    assert!(s.animating());
+    s.act(trayui::ui::Action::Ignore);
+    assert!(!s.animating());
+}
+
+#[test]
+fn the_cloud_is_drawn_while_a_request_is_open() {
+    let (mut s, _rx) = signed_in();
+    s.ui.on_event(incoming_pairing("p1"), 0.0);
+    s.step_fx(0.5);
+    assert_eq!(s.fx.orb_px.size(), (240, 240));
+}

@@ -2,4 +2,5 @@
 pub mod contacts;
 pub mod fx;
 pub mod icon;
+pub mod motion;
 pub mod ui;
