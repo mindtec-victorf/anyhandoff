@@ -139,6 +139,8 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("compose", Screen::Compose { files: vec!["C:/Users/Alice/Documents/relatorio-final-do-chamado-3877857.pdf".into(), "C:/a/tela.png".into()], note: String::new(), to: String::new(), error: Some("Digite um e-mail válido".into()) }),
         ("compose-typing", Screen::Compose { files: vec!["C:/a/tela.png".into()], note: "Segue o relatório".into(), to: "c".into(), error: Some("Digite um e-mail válido".into()) }),
         ("settings", Screen::Settings),
+        ("settings-host", Screen::Settings),
+        ("settings-failed", Screen::Settings),
         ("pin", Screen::PinHint),
         ("menu", Screen::Menu),
         ("contacts", Screen::Contacts { query: String::new(), sel: 0, draft: None }),
@@ -159,6 +161,11 @@ fn every_screen_keeps_its_text_inside_the_box() {
         s.ui.contacts.used("ana@ifsolucoes.com");
         for i in 0..8 { s.ui.contacts.used(&format!("colega.numero.{i}@ifsolucoes.com")) }
         if name == "compose-typing" { s.to = rune::TextEdit::new("c"); }
+        if name == "settings-host" {
+            s.ui.host = trayui::ui::HostState::On { url: "http://192.168.15.14:8787".into() };
+            s.codes = vec![("bob.henrique.de.oliveira@ifsolucoes.com".into(), "123456".into()), ("ana@ifsolucoes.com".into(), "654321".into())];
+        }
+        if name == "settings-failed" { s.ui.host = trayui::ui::HostState::Failed("A porta 8787 já está em uso".into()); }
         s.ui.screen = screen;
         s.step_fx(0.0);
         let mut rt = runtime(s);

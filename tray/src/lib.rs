@@ -1,4 +1,5 @@
 //! handoff-tray as a library: the Rune state, the views and the daemon link (main.rs only starts it).
+pub mod host;
 pub mod link;
 pub mod views;
 
@@ -47,6 +48,11 @@ pub struct State {
     opened_at: Option<f64>,
     /// This app's handle, to take the focus back.
     pub handle: Option<AppHandle<State>>,
+    /// The relay this app started in the background, if it hosts one.
+    relay: Option<std::process::Child>,
+    /// The login codes the hosted relay wrote recently (e-mail, code), and when they were read.
+    pub codes: Vec<(String, String)>,
+    codes_read: f64,
     settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
@@ -151,12 +157,30 @@ impl State {
         let settings = Settings::load(&settings_file());
         let mut ui = Ui::new(contacts.clone());
         ui.hue = settings.hue;
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
         if let Some(out) = &self.out { for r in reqs { let _ = out.send(r); } }
     }
+
+    /// Starts (or adopts) the relay off the UI thread; the outcome comes back as an action.
+    fn start_hosting(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            let r = host::start();
+            h.update(move |s, tx| {
+                match r {
+                    Ok(child) => { s.relay = child; s.act(Action::HostUp(host::lan().unwrap_or_else(|| "http://127.0.0.1:8787".into()))) }
+                    Err(why) => s.act(Action::HostFailed(why)),
+                }
+                tx.animated();
+            });
+        });
+    }
+
+    /// The app opens hosting again if it was hosting when it closed.
+    pub fn resume_hosting(&mut self) { if self.settings.host_relay { self.act(Action::SetHost(true)) } }
 
     /// Seconds since the app started, from its own clock.
     pub fn now(&self) -> f64 { self.epoch.elapsed().as_secs_f64() }
@@ -174,6 +198,7 @@ impl State {
     pub fn act(&mut self, a: Action) {
         self.t = self.now();
         trace(&format!("{:.2} act {:?}", self.t, a));
+        let host = if let Action::SetHost(on) = &a { Some(*on) } else { None };
         if let Action::DropHover(over) = &a { self.fx.hole.set_over(*over) }
         let before = files_in(&self.ui.screen);
         let r = self.ui.act(a, self.t);
@@ -181,6 +206,11 @@ impl State {
         for _ in before..files_in(&self.ui.screen) { self.fx.hole.throw() }
         self.send(r);
         trace(&format!("{:.2}   -> {:?}", self.t, std::mem::discriminant(&self.ui.screen)));
+        match host {
+            Some(true) => self.start_hosting(),
+            Some(false) => if let Some(mut c) = self.relay.take() { let _ = c.kill(); },
+            None => {}
+        }
         self.after();
     }
 
@@ -194,6 +224,8 @@ impl State {
             if let Some(sh) = &self.shell { let _ = sh.send(now); }
         }
         if self.ui.hue != self.settings.hue { self.settings.hue = self.ui.hue; self.settings.save(&settings_file()); }
+        let hosting = matches!(self.ui.host, trayui::ui::HostState::Starting | trayui::ui::HostState::On { .. });
+        if hosting != self.settings.host_relay { self.settings.host_relay = hosting; self.settings.save(&settings_file()); }
         if self.ui.contacts != self.saved {
             self.saved = self.ui.contacts.clone();
             let f = contacts_file();
@@ -271,6 +303,15 @@ pub fn poll(s: &mut State, _frame: f64, tx: &mut Tx) -> bool {
     s.send(r);
     s.step_fx(now);
     s.after();
+    // the hosted relay's login codes, reread every 2 s while the settings are open
+    if matches!(s.ui.screen, Screen::Settings) && matches!(s.ui.host, trayui::ui::HostState::On { .. }) {
+        if now - s.codes_read >= 2.0 {
+            s.codes_read = now;
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            s.codes = trayui::host::last_codes(&std::fs::read_to_string(host::codes_file()).unwrap_or_default(), ms);
+        }
+        if !s.animating() { tx.wake_after(Duration::from_secs(2)); return true }
+    }
     if s.animating() { tx.wake_after(Duration::from_millis(16)); true } else { false }
 }
 

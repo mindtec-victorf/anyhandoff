@@ -52,7 +52,7 @@ pub enum Screen {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    SetHost(bool), HostUp(String), HostFailed(String),
+    SetHost(bool), HostUp(String), HostFailed(String), Copied(String),
     TrayClick, TrayRightClick, MenuContacts, SendTo(String), ChooseContact, ContactQuery(String), ContactMove(i32), ContactPick(usize), Back, DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
@@ -269,6 +269,7 @@ impl Ui {
                 vec![]
             }
             Action::SetHost(on) => { self.host = if on { HostState::Starting } else { HostState::Off }; vec![] }
+            Action::Copied(what) => { self.note(what, now); vec![] }
             Action::HostUp(url) => { self.host = HostState::On { url }; vec![] }
             Action::HostFailed(why) => { self.host = HostState::Failed(why); vec![] }
             Action::SetHue(h) => { self.hue = h; vec![] }
@@ -781,5 +782,13 @@ mod tests {
         assert_eq!(u.host, HostState::On { url: "http://192.168.15.14:8787".into() });
         u.act(Action::SetHost(false), 1.3);
         assert_eq!(u.host, HostState::Off);
+    }
+
+    #[test]
+    fn copying_shows_a_short_confirmation() {
+        let mut u = online();
+        u.act(Action::MenuSettings, 1.0);
+        u.act(Action::Copied("Convite copiado".into()), 1.1);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Convite copiado"));
     }
 }

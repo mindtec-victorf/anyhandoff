@@ -217,21 +217,54 @@ fn compose(s: &State, files: &[String], note: &str, to: &str, error: Option<&str
     boxed(s, b)
 }
 
+/// An iOS-style switch: green with the knob right when on.
+fn switch(key: &str, on: bool) -> El {
+    let track = row().key(key).w(38.0).h(22.0).radius(11.0).padding(2.0).center_y()
+        .fill(if on { green() } else { Color::WHITE.alpha(0.16) });
+    let track = if on { track.justify_end() } else { track };
+    track.child(el().size(18.0, 18.0).radius(9.0).fill(Color::WHITE))
+}
+
+/// The prototype's settings: who you are, colour, do not disturb, and this network's relay.
 fn settings(s: &State) -> El {
-    let on = s.ui.dnd;
-    boxed(s, col().gap(10.0)
-        .child(title("Configurações"))
-        .child(small(s.ui.email.clone().unwrap_or_default()))
-        .child(row().gap(10.0).center_y().child(small("Cor").grow(1.0)).children(HUES.iter().map(|&(h, name)| {
+    use trayui::ui::HostState;
+    let dnd = s.ui.dnd;
+    let label = |t: &str| text(t.to_string()).font(type_::BODY).color(Color::WHITE).grow(1.0);
+    let mut b = col().gap(12.0)
+        .child(row().gap(8.0).center_y()
+            .child(line(s.ui.email.clone().unwrap_or_default(), type_::BODY, Color::WHITE).grow(1.0))
+            .child(text("Sair").key("signout").font(type_::BODY).color(red()).on_press(|s: &mut State| s.act(Action::MenuSignOut))))
+        .child(row().gap(10.0).center_y().child(label("Cor")).children(HUES.iter().map(|&(h, name)| {
             let on = (s.ui.hue - h).abs() < 0.5;
             // the chosen colour gets a white ring
             el().key(&format!("hue-{name}")).size(22.0, 22.0).radius(11.0).fill({ let [r, g, b] = trayui::fx::hsl(h, 1.0, 0.56); c(&format!("#{r:02x}{g:02x}{b:02x}")) })
                 .border(if on { 2.0 } else { 0.0 }, Color::WHITE)
                 .on_press(move |s: &mut State| s.act(Action::SetHue(h)))
         })))
-        .child(button("dnd", if on { "Não perturbe: ligado" } else { "Não perturbe: desligado" }, on).on_press(move |s: &mut State| s.act(Action::SetDnd(!on))))
-        .child(button("signout", "Sair", false).on_press(|s: &mut State| s.act(Action::MenuSignOut)))
-        .child(button("close", "Fechar", false).on_press(|s: &mut State| s.act(Action::Close))))
+        .child(row().center_y().child(label("Não perturbe")).child(switch("dnd", dnd).on_press(move |s: &mut State| s.act(Action::SetDnd(!dnd)))));
+    // this network's relay: friends install from it and log in with the codes shown here
+    let hosting = matches!(s.ui.host, HostState::Starting | HostState::On { .. });
+    b = b.child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.1)))
+        .child(row().center_y().child(label("Hospedar o relay desta rede")).child(switch("host", hosting).on_press(move |s: &mut State| s.act(Action::SetHost(!hosting)))));
+    match &s.ui.host {
+        HostState::Off => b = b.child(small("Ligue num PC da rede para os amigos instalarem e entrarem por ele.")),
+        HostState::Starting => b = b.child(small("Iniciando…")),
+        HostState::Failed(why) => b = b.child(text(why.clone()).key("host-error").font(type_::LABEL).color(red()).wrap()),
+        HostState::On { url } => {
+            let inv = trayui::host::invite(url);
+            b = b.child(line(url.clone(), type_::LABEL, grey()))
+                .child(button("invite", "Copiar convite", true).w_full().on_press_tx(move |s: &mut State, tx| { tx.copy(inv.clone()); s.act(Action::Copied("Convite copiado".into())) }));
+            let mut codes = col().gap(2.0).child(text("Códigos de entrada").font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)));
+            if s.codes.is_empty() { codes = codes.child(small("Nenhum nos últimos 10 min.")) }
+            for (i, (email, code)) in s.codes.iter().enumerate() {
+                codes = codes.child(row().key(&format!("code-{i}")).gap(8.0).center_y()
+                    .child(line(email.clone(), type_::LABEL, grey()).grow(1.0))
+                    .child(text(code.clone()).font(type_::BODY).color(Color::WHITE)));
+            }
+            b = b.child(codes);
+        }
+    }
+    boxed(s, b)
 }
 
 /// The right-click menu: one row per item, as the prototype's.

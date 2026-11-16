@@ -20,7 +20,7 @@ fn main() {
     let (sh_tx, sh_rx) = std_mpsc::channel();
     shell_thread(sh_rx, handle.clone(), zone.clone());
     let out = link::start(handle.clone());
-    { let me = handle.clone(); handle.update(move |s, _| { s.out = Some(out); s.shell = Some(sh_tx); s.handle = Some(me); s.after(); }); }
+    { let me = handle.clone(); handle.update(move |s, _| { s.out = Some(out); s.shell = Some(sh_tx); s.handle = Some(me); s.after(); s.resume_hosting(); }); }
     rune::run_windows_with_args(RunOptions::default(), Vec::<String>::new(), move |displays| {
         if let Some(d) = displays.iter().find(|d| d.primary).or(displays.first()) {
             let _ = SCREEN.set((d.scale, (d.position.0, d.position.1, d.size.0, d.size.1)));
