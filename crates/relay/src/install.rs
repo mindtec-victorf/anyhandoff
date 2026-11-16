@@ -1,0 +1,38 @@
+//! What a new PC downloads from the relay: the one-line installer and the programs it fetches.
+
+const TEMPLATE: &str = include_str!("../../../scripts/install.ps1.tmpl");
+
+/// The only files `/download/` serves.
+pub const PROGRAMS: [&str; 5] = ["handoffd.exe", "handoff.exe", "handoff-mcp.exe", "handoff-tray.exe", "relay.exe"];
+
+/// The installer, pointing at the relay it came from.
+pub fn install_script(base_url: &str) -> String { TEMPLATE.replace("{{RELAY}}", base_url.trim_end_matches('/')) }
+
+/// `raw` when it names one of the programs exactly; anything else (paths, other files) is `None`.
+pub fn download_name(raw: &str) -> Option<&'static str> { PROGRAMS.iter().copied().find(|p| *p == raw) }
+
+/// The address the installer will call back: the request's `Host`, only if it looks like one.
+pub fn base_url(host: Option<&str>) -> Option<String> {
+    let h = host?.trim();
+    (!h.is_empty() && h.len() <= 255 && h.chars().all(|c| c.is_ascii_alphanumeric() || ".:-[]".contains(c))).then(|| format!("http://{h}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test] fn only_the_programs_can_be_downloaded() {
+        assert_eq!(download_name("handoff-tray.exe"), Some("handoff-tray.exe"));
+        for bad in ["relay.redb", "../relay.exe", "..%2Frelay.exe", "C:\\x.exe", "HANDOFF-TRAY.EXE", ""] { assert_eq!(download_name(bad), None, "{bad}") }
+    }
+    #[test] fn a_strange_host_is_refused() {
+        assert_eq!(base_url(Some("192.168.15.14:8787")), Some("http://192.168.15.14:8787".into()));
+        for bad in ["x\"; Remove-Item C:\\ #", "a b", ""] { assert_eq!(base_url(Some(bad)), None, "{bad}") }
+        assert_eq!(base_url(None), None);
+    }
+    #[test] fn the_script_points_at_its_relay() {
+        let s = install_script("http://192.168.15.14:8787");
+        assert!(s.contains("http://192.168.15.14:8787") && !s.contains("{{RELAY}}"));
+        for f in ["handoffd.exe", "handoff.exe", "handoff-tray.exe"] { assert!(s.contains(f), "{f}") }
+    }
+}

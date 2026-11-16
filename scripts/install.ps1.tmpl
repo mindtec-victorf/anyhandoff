@@ -1,0 +1,31 @@
+# Handoff: instalador de uma linha. Quem hospeda o relay passa o convite:
+#   irm {{RELAY}}/install | iex
+$ErrorActionPreference = "Stop"
+$relay = "{{RELAY}}"
+$dir = Join-Path $env:LOCALAPPDATA "Handoff"
+Write-Host "Instalando o Handoff a partir de $relay ..."
+# a version already running would lock its files
+Get-Process handoff-tray, handoffd -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 800
+New-Item -ItemType Directory -Force $dir | Out-Null
+foreach ($f in "handoffd.exe", "handoff.exe", "handoff-mcp.exe", "handoff-tray.exe", "relay.exe") {
+  Write-Host "  baixando $f"
+  Invoke-WebRequest -UseBasicParsing "$relay/download/$f" -OutFile (Join-Path $dir $f)
+}
+[Environment]::SetEnvironmentVariable("HANDOFF_RELAY", $relay, "User")
+$env:HANDOFF_RELAY = $relay
+$claude = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
+if (Test-Path $claude) { [Environment]::SetEnvironmentVariable("HANDOFF_CLAUDE", $claude, "User"); $env:HANDOFF_CLAUDE = $claude }
+# one shortcut in the Start menu and one in Startup, replaced on every install
+$shell = New-Object -ComObject WScript.Shell
+foreach ($folder in [Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("Startup")) {
+  $lnk = $shell.CreateShortcut((Join-Path $folder "Handoff.lnk"))
+  $lnk.TargetPath = Join-Path $dir "handoff-tray.exe"
+  $lnk.WorkingDirectory = $dir
+  $lnk.Save()
+}
+Start-Process (Join-Path $dir "handoff-tray.exe") -WorkingDirectory $dir
+Write-Host "Pronto! A bolinha do Handoff está na bandeja, perto do relógio."
+if (-not (Test-Path $claude)) {
+  Write-Host "Falta o Claude Code no terminal. Rode:  irm https://claude.ai/install.ps1 | iex  e entre na sua conta uma vez." -ForegroundColor Yellow
+}
