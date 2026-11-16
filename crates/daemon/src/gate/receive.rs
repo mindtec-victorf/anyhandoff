@@ -56,7 +56,7 @@ impl Gate {
         }
         match conn {
             Some(c) => text.push_str(&super::reply_footer(&r.from, &c.id)),
-            None => text.push_str(&super::loose_footer(&r.from)),
+            None => text.push_str(&super::loose_footer(&r.from, chat)),
         }
         vec![Action::Deliver { pkg: Some(pkg.into()), sender: sender_name(&r.from, &r.from_chat), chat: chat.into(), text }]
     }
@@ -125,7 +125,7 @@ mod tests {
         g.on_relay(incoming(&g, "p1", Kind::Pairing));
         assert_eq!(g.on_local(LocalReq::Accept { pkg: "p1".into(), chat: "Docs FA".into() }), vec![Action::Relay(ClientMsg::Accept { pkg: "p1".into(), chat: "Docs FA".into() })]);
         let out = g.on_relay(ServerMsg::Pairing { pkg: "p1".into(), state: PairState::Paired { conn: conn() } });
-        let ok = out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "c: Telas do FA" && chat == "Docs FA" && text.contains("conn=k1") && text.contains("tela.png")));
+        let ok = out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "c: Telas do FA" && chat == "Docs FA" && text.contains("say k1 ") && text.contains("tela.png")));
         assert!(ok, "{out:?}");
         assert_eq!(g.store.state().conns[0].my_chat, "Docs FA");
     }
@@ -182,6 +182,6 @@ mod tests {
         g.on_relay(incoming(&g, "p1", Kind::Loose));
         let out = g.on_local(LocalReq::Accept { pkg: "p1".into(), chat: "Docs FA".into() });
         let [Action::Deliver { text, .. }] = &out[..] else { panic!("{out:?}") };
-        assert!(text.contains("handoff_pair") && text.contains("c@m.com"), "{text}");
+        assert!(text.contains("handoff pair c@m.com '") && text.contains("--chat 'Docs FA'"), "{text}");
     }
 }

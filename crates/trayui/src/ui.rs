@@ -1,0 +1,501 @@
+//! Every rule of the tray app as plain state: daemon events and user actions in, daemon requests out.
+//! Times are seconds on the UI clock.
+use std::collections::VecDeque;
+
+use local::{ConnView, LocalChat, LocalEvent, LocalReq, MailView};
+use proto::msg::{FailReason, Kind, PairState};
+
+use crate::contacts::{Contacts, valid_email};
+
+const PILL_SECS: f64 = 2.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayState { Out, Idle, Live, Mail, Ink }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request { pub pkg: String, pub from: String, pub from_chat: String, pub summary: String, pub files: usize, pub from_mailbox: bool, pub kind: Kind }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab { Conns, Mail }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginStep { Email, Code }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Screen {
+    Hidden,
+    Incoming { req: Request, deadline: Option<f64>, hover: bool },
+    PickChat { req: Request, deadline: Option<f64>, chats: Vec<LocalChat>, query: String },
+    Panel { tab: Tab },
+    Calling { pkg: String, peer: String, state: PairState },
+    Login { step: LoginStep, email: String, code: String, error: Option<String> },
+    Compose { files: Vec<String>, note: String, to: String, error: Option<String> },
+    Settings,
+    Pill { text: String, until: f64 },
+    Disconnected,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    TrayClick, Accept, Ignore, Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
+    MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
+    AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
+}
+
+/// What the asking side reads when its pairing ends.
+pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
+    match state {
+        PairState::Paired { .. } => Some(format!("Pareado com {peer}")),
+        PairState::Failed { reason, .. } => Some(format!("{peer} {}", match reason {
+            FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe (ficou na caixa postal)",
+            FailReason::NotShown => "não recebeu o pedido na tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "atingiu o limite de 3 conexões",
+        })),
+        _ => None,
+    }
+}
+
+pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça para rodar `handoff take`" }
+
+pub struct Ui {
+    pub screen: Screen,
+    pub email: Option<String>,
+    pub dnd: bool,
+    pub conns: Vec<ConnView>,
+    pub mailbox: Vec<MailView>,
+    pub mailbox_count: usize,
+    pub contacts: Contacts,
+    pub up: bool,
+    queue: VecDeque<Request>,
+    /// Who the loose send in flight goes to, until the daemon answers.
+    sending: Option<String>,
+}
+
+impl Ui {
+    pub fn new(contacts: Contacts) -> Ui {
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, queue: VecDeque::new(), sending: None }
+    }
+
+    pub fn tray(&self) -> TrayState {
+        if !self.up || self.email.is_none() { return TrayState::Out; }
+        if matches!(self.screen, Screen::Incoming { .. } | Screen::PickChat { .. }) { return TrayState::Ink; }
+        if self.mailbox_count > 0 { return TrayState::Mail; }
+        if !self.conns.is_empty() { return TrayState::Live; }
+        TrayState::Idle
+    }
+
+    pub fn connected(&mut self, up: bool) {
+        self.up = up;
+        self.screen = if up { Screen::Hidden } else { Screen::Disconnected };
+    }
+
+    /// Whether a received request (or its chat list) holds the screen.
+    fn busy_with_request(&self) -> bool { matches!(self.screen, Screen::Incoming { .. } | Screen::PickChat { .. }) }
+
+    fn current_pkg(&self) -> Option<&str> {
+        match &self.screen { Screen::Incoming { req, .. } | Screen::PickChat { req, .. } => Some(&req.pkg), _ => None }
+    }
+
+    pub(crate) fn pill(&mut self, text: impl Into<String>, now: f64) { self.screen = Screen::Pill { text: text.into(), until: now + PILL_SECS }; }
+
+    /// A pill that never covers a request on screen (it would be lost: the pill's end pops the queue).
+    fn note(&mut self, text: impl Into<String>, now: f64) { if !self.busy_with_request() { self.pill(text, now) } }
+
+    /// Shows the next waiting request, if any; returns what showing it asks of the daemon.
+    fn next(&mut self) -> Vec<LocalReq> {
+        match self.queue.pop_front() { Some(req) => self.show(req), None => { self.screen = Screen::Hidden; vec![] } }
+    }
+
+    fn show(&mut self, req: Request) -> Vec<LocalReq> {
+        let out = if req.kind == Kind::Pairing && !req.from_mailbox { vec![LocalReq::OnScreen { pkg: req.pkg.clone() }] } else { vec![] };
+        self.screen = Screen::Incoming { req, deadline: None, hover: false };
+        out
+    }
+
+    pub fn on_event(&mut self, ev: LocalEvent, now: f64) -> Vec<LocalReq> {
+        match ev {
+            LocalEvent::State { email, dnd, conns, mailbox } => {
+                let signed_in = email.clone().filter(|_| matches!(self.screen, Screen::Login { .. }));
+                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox;
+                if let Some(e) = signed_in { self.pill(format!("Entrou como {e}"), now); }
+                vec![]
+            }
+            LocalEvent::Mailbox { items } => { self.mailbox_count = items.len(); self.mailbox = items; vec![] }
+            LocalEvent::CodeSent => { if let Screen::Login { step, error, .. } = &mut self.screen { *step = LoginStep::Code; *error = None; } vec![] }
+            LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(format!("Não deu certo: {code}")); } vec![] }
+            LocalEvent::Pairing { pkg, peer: Some(peer), state } => {
+                if self.busy_with_request() { return vec![]; }
+                match pairing_text(&peer, &state) {
+                    Some(text) => self.pill(text, now),
+                    None => self.screen = Screen::Calling { pkg, peer, state },
+                }
+                vec![]
+            }
+            LocalEvent::Incoming { pkg, from, from_chat, kind, summary, files, from_mailbox } => {
+                let req = Request { pkg, from, from_chat, summary, files, from_mailbox, kind };
+                if self.busy_with_request() { self.queue.push_back(req); vec![] } else { self.show(req) }
+            }
+            // the relay gave up on a request still waiting in line (it never reached the screen)
+            LocalEvent::Pairing { pkg, peer: None, state: PairState::Failed { .. } } if self.queue.iter().any(|r| r.pkg == pkg) => {
+                self.queue.retain(|r| r.pkg != pkg); vec![]
+            }
+            LocalEvent::Pairing { pkg, peer: None, state } if self.current_pkg() == Some(pkg.as_str()) => {
+                match state {
+                    PairState::OnScreen { remaining_ms } => {
+                        let d = now + remaining_ms as f64 / 1000.0;
+                        if let Screen::Incoming { deadline, .. } | Screen::PickChat { deadline, .. } = &mut self.screen { *deadline = Some(d); }
+                        vec![]
+                    }
+                    PairState::Failed { .. } => { self.pill("O tempo acabou", now); vec![] }
+                    _ => vec![],
+                }
+            }
+            LocalEvent::Chats { chats } => {
+                if let Screen::PickChat { chats: c, .. } = &mut self.screen { *c = chats; }
+                vec![]
+            }
+            LocalEvent::Delivered { chat, .. } => { self.note(format!("Entregue em {chat}"), now); vec![] }
+            LocalEvent::Sent { to_mailbox, .. } => {
+                if let Some(n) = self.sending.take() { self.note(if to_mailbox { format!("Ficou na caixa postal de {n}") } else { format!("Enviado para {n}") }, now); }
+                vec![]
+            }
+            LocalEvent::Error { code } => { self.sending = None; self.note(format!("Não foi: {code}"), now); vec![] }
+            _ => vec![],
+        }
+    }
+
+    pub fn act(&mut self, a: Action, now: f64) -> Vec<LocalReq> {
+        match a {
+            Action::Accept => match std::mem::replace(&mut self.screen, Screen::Hidden) {
+                Screen::Incoming { req, deadline, .. } => { self.screen = Screen::PickChat { req, deadline, chats: vec![], query: String::new() }; vec![LocalReq::ListChats] }
+                other => { self.screen = other; vec![] }
+            },
+            Action::Pick(i) => {
+                let Screen::PickChat { req, deadline, chats, .. } = &self.screen else { return vec![] };
+                if deadline.is_some_and(|d| now > d) { return vec![]; }
+                let Some(chat) = chats.get(i).map(|c| c.name.clone()) else { return vec![] };
+                let pkg = req.pkg.clone();
+                let mut out = vec![LocalReq::Accept { pkg, chat }];
+                out.extend(self.next());
+                out
+            }
+            Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
+            Action::Ignore => if self.busy_with_request() { self.next() } else { vec![] },
+            Action::TrayClick => {
+                if self.busy_with_request() { return vec![]; }
+                if self.email.is_none() { self.login_screen(); return vec![]; }
+                if matches!(self.screen, Screen::Panel { .. }) { self.screen = Screen::Hidden; return vec![]; }
+                self.screen = Screen::Panel { tab: Tab::Conns };
+                vec![LocalReq::Conns]
+            }
+            Action::Tab(tab) => { self.screen = Screen::Panel { tab }; if tab == Tab::Mail { vec![LocalReq::FetchMailbox] } else { vec![LocalReq::Conns] } }
+            Action::DiscardMail(pkg) => { self.mailbox.retain(|m| m.pkg != pkg); self.mailbox_count = self.mailbox.len(); vec![LocalReq::DiscardMail { pkg }] }
+            Action::OpenMail(pkg) => { self.mailbox.retain(|m| m.pkg != pkg); self.mailbox_count = self.mailbox.len(); self.screen = Screen::Hidden; vec![LocalReq::OpenMail { pkg }] }
+            Action::EndConn(conn) => vec![LocalReq::End { conn }],
+            Action::MenuSignIn => { if !self.busy_with_request() { self.login_screen(); } vec![] }
+            Action::LoginEmail(e) => {
+                let Screen::Login { email, error, .. } = &mut self.screen else { return vec![] };
+                if !valid_email(&e) { *error = Some("Digite um e-mail válido".into()); return vec![]; }
+                *email = e.trim().to_lowercase(); *error = None;
+                vec![LocalReq::Login { email: email.clone() }]
+            }
+            Action::LoginCode(c) => {
+                let Screen::Login { email, code, error, .. } = &mut self.screen else { return vec![] };
+                let c = c.trim().to_string();
+                if c.len() != 6 || !c.chars().all(|x| x.is_ascii_digit()) { *error = Some("O código tem 6 dígitos".into()); return vec![]; }
+                *code = c.clone(); *error = None;
+                vec![LocalReq::Code { email: email.clone(), code: c }]
+            }
+            Action::MenuSettings => { if !self.busy_with_request() { self.screen = Screen::Settings; } vec![] }
+            Action::SetDnd(on) => { self.dnd = on; vec![LocalReq::SetDnd { on }] }
+            Action::MenuSignOut => { self.email = None; self.note("Você saiu", now); vec![LocalReq::Logout] }
+            Action::MenuNewSend => { if !self.busy_with_request() { self.screen = Screen::Compose { files: vec![], note: String::new(), to: String::new(), error: None }; } vec![] }
+            Action::AddFiles(paths) => {
+                if let Screen::Compose { files, error, .. } = &mut self.screen { for p in paths { if !files.contains(&p) { files.push(p) } } *error = None; }
+                vec![]
+            }
+            Action::Note(n) => { if let Screen::Compose { note, .. } = &mut self.screen { *note = n; } vec![] }
+            Action::To(t) => { if let Screen::Compose { to, .. } = &mut self.screen { *to = t; } vec![] }
+            Action::ToggleFav(e) => { self.contacts.toggle_fav(&e); vec![] }
+            Action::Send => {
+                let Screen::Compose { files, note, to, error } = &mut self.screen else { return vec![] };
+                if !valid_email(to) { *error = Some("Digite um e-mail válido".into()); return vec![]; }
+                if files.is_empty() && note.trim().is_empty() { *error = Some("Arraste arquivos ou escreva".into()); return vec![]; }
+                let to = to.trim().to_lowercase();
+                let req = LocalReq::SendLoose { to: to.clone(), message: note.clone(), files: files.clone() };
+                self.contacts.used(&to);
+                let name = to.split('@').next().unwrap_or(&to).to_string();
+                self.pill(format!("Enviando para {name}…"), now);
+                self.sending = Some(name);
+                vec![req]
+            }
+            Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
+        }
+    }
+
+    fn login_screen(&mut self) { self.screen = Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: None }; }
+
+    pub fn tick(&mut self, now: f64) -> Vec<LocalReq> {
+        match &self.screen {
+            Screen::Incoming { deadline: Some(d), .. } | Screen::PickChat { deadline: Some(d), .. } if now > *d => { self.pill("O tempo acabou", now); vec![] }
+            Screen::Pill { until, .. } if now > *until => self.next(),
+            _ => vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use local::{LocalChat, LocalEvent, LocalReq};
+    use proto::msg::{Kind, PairState};
+
+    use super::*;
+    use crate::contacts::Contacts;
+
+    fn incoming(pkg: &str, kind: Kind) -> LocalEvent {
+        LocalEvent::Incoming { pkg: pkg.into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind, summary: "Vamos colaborar".into(), files: 1, from_mailbox: false }
+    }
+    fn chats(names: &[&str]) -> LocalEvent { LocalEvent::Chats { chats: names.iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false }).collect() } }
+    fn online() -> Ui {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+        u
+    }
+    fn is_accept(r: &LocalReq) -> bool { matches!(r, LocalReq::Accept { .. }) }
+
+    #[test]
+    fn an_incoming_pairing_opens_the_box_and_says_on_screen() {
+        let mut u = online();
+        assert_eq!(u.on_event(incoming("p1", Kind::Pairing), 1.0), vec![LocalReq::OnScreen { pkg: "p1".into() }]);
+        assert!(matches!(u.screen, Screen::Incoming { .. }));
+        assert_eq!(u.tray(), TrayState::Ink);
+    }
+
+    #[test]
+    fn the_countdown_comes_from_the_relay() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Pairing), 1.0);
+        u.on_event(LocalEvent::Pairing { pkg: "p1".into(), peer: None, state: PairState::OnScreen { remaining_ms: 30_000 } }, 10.0);
+        assert!(matches!(u.screen, Screen::Incoming { deadline: Some(d), .. } if (d - 40.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn accept_then_pick_sends_accept_with_the_chat_name() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Pairing), 1.0);
+        assert_eq!(u.act(Action::Accept, 2.0), vec![LocalReq::ListChats]);
+        u.on_event(chats(&["Docs FA", "Telas"]), 2.1);
+        assert_eq!(u.act(Action::Pick(1), 3.0), vec![LocalReq::Accept { pkg: "p1".into(), chat: "Telas".into() }]);
+    }
+
+    #[test]
+    fn nothing_is_accepted_without_a_click() {
+        let mut u = online();
+        let mut all = vec![];
+        all.extend(u.on_event(incoming("p1", Kind::Pairing), 1.0));
+        all.extend(u.on_event(LocalEvent::Pairing { pkg: "p1".into(), peer: None, state: PairState::OnScreen { remaining_ms: 30_000 } }, 1.5));
+        all.extend(u.on_event(chats(&["Docs FA"]), 2.0));
+        for t in 0..40 { all.extend(u.tick(2.0 + t as f64)); }
+        assert!(!all.iter().any(is_accept), "{all:?}");
+    }
+
+    #[test]
+    fn time_running_out_on_the_chat_list_closes_without_accepting() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Pairing), 1.0);
+        u.on_event(LocalEvent::Pairing { pkg: "p1".into(), peer: None, state: PairState::OnScreen { remaining_ms: 30_000 } }, 1.0);
+        u.act(Action::Accept, 2.0);
+        u.on_event(chats(&["Docs FA"]), 2.0);
+        u.tick(31.1);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "O tempo acabou"));
+        assert_eq!(u.act(Action::Pick(0), 31.2), vec![]);
+    }
+
+    #[test]
+    fn a_second_request_waits_its_turn() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Pairing), 1.0);
+        assert_eq!(u.on_event(incoming("p2", Kind::Loose), 1.5), vec![]);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p1"));
+        u.act(Action::Ignore, 2.0);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p2"));
+    }
+
+    #[test]
+    fn no_open_chat_says_how_to_take_it_later() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::Accept, 2.0);
+        u.on_event(chats(&[]), 2.0);
+        assert!(matches!(&u.screen, Screen::PickChat { chats, .. } if chats.is_empty()));
+        assert_eq!(empty_hint(), "Nenhum chat aberto — abra um e peça para rodar `handoff take`");
+    }
+
+    #[test]
+    fn daemon_gone_shows_disconnected() {
+        let mut u = online();
+        u.connected(false);
+        assert!(matches!(u.screen, Screen::Disconnected));
+        assert_eq!(u.tray(), TrayState::Out);
+        u.connected(true);
+        assert!(matches!(u.screen, Screen::Hidden));
+    }
+
+    #[test]
+    fn tray_state_priority() {
+        let mut u = Ui::new(Contacts::default());
+        assert_eq!(u.tray(), TrayState::Out);
+        u.connected(true);
+        let conn = local::ConnView { id: "k".into(), peer: "v@m.com".into(), peer_chat: "x".into(), my_chat: "y".into() };
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn.clone()], mailbox: 2 }, 0.0);
+        assert_eq!(u.tray(), TrayState::Mail);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn], mailbox: 0 }, 0.0);
+        assert_eq!(u.tray(), TrayState::Live);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+        assert_eq!(u.tray(), TrayState::Idle);
+    }
+
+    fn mail(pkg: &str) -> local::MailView { local::MailView { pkg: pkg.into(), from: "v@m.com".into(), from_chat: "x".into(), kind: Kind::Loose, summary: "s".into(), at_ms: 1 } }
+
+    #[test]
+    fn tray_click_toggles_the_panel_and_asks_for_state() {
+        let mut u = online();
+        assert_eq!(u.act(Action::TrayClick, 1.0), vec![LocalReq::Conns]);
+        assert!(matches!(u.screen, Screen::Panel { tab: Tab::Conns }));
+        assert_eq!(u.act(Action::TrayClick, 2.0), vec![]);
+        assert!(matches!(u.screen, Screen::Hidden));
+        let mut out = Ui::new(Contacts::default());
+        out.connected(true);
+        out.act(Action::TrayClick, 1.0);
+        assert!(matches!(out.screen, Screen::Login { step: LoginStep::Email, .. }), "signed out → login");
+    }
+
+    #[test]
+    fn mail_tab_fetches_and_discard_removes_locally() {
+        let mut u = online();
+        u.act(Action::TrayClick, 1.0);
+        assert_eq!(u.act(Action::Tab(Tab::Mail), 1.1), vec![LocalReq::FetchMailbox]);
+        u.on_event(LocalEvent::Mailbox { items: vec![mail("m1"), mail("m2")] }, 1.2);
+        assert_eq!(u.act(Action::DiscardMail("m1".into()), 1.3), vec![LocalReq::DiscardMail { pkg: "m1".into() }]);
+        assert_eq!(u.mailbox.iter().map(|m| m.pkg.as_str()).collect::<Vec<_>>(), ["m2"]);
+        assert_eq!(u.act(Action::OpenMail("m2".into()), 1.4), vec![LocalReq::OpenMail { pkg: "m2".into() }]);
+    }
+
+    #[test]
+    fn ending_a_connection_asks_the_daemon() {
+        let mut u = online();
+        assert_eq!(u.act(Action::EndConn("k1".into()), 1.0), vec![LocalReq::End { conn: "k1".into() }]);
+    }
+
+    #[test]
+    fn ai_pairing_shows_calling_then_a_pill() {
+        let mut u = online();
+        u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("c@m.com".into()), state: PairState::Calling }, 1.0);
+        assert!(matches!(&u.screen, Screen::Calling { peer, .. } if peer == "c@m.com"));
+        let conn = proto::msg::Conn { id: "k".into(), a: "c@m.com".into(), a_chat: "x".into(), b: "v@m.com".into(), b_chat: "y".into() };
+        u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("c@m.com".into()), state: PairState::Paired { conn } }, 5.0);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Pareado com c@m.com"));
+        u.tick(7.6);
+        assert!(matches!(u.screen, Screen::Hidden));
+    }
+
+    #[test]
+    fn login_rejects_a_bad_email_without_asking() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        assert_eq!(u.act(Action::LoginEmail("alice@".into()), 1.1), vec![]);
+        assert!(matches!(&u.screen, Screen::Login { error: Some(e), .. } if e == "Digite um e-mail válido"));
+    }
+
+    #[test]
+    fn login_goes_email_code_signed_in() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        assert_eq!(u.act(Action::LoginEmail("c@m.com".into()), 1.1), vec![LocalReq::Login { email: "c@m.com".into() }]);
+        u.on_event(LocalEvent::CodeSent, 1.2);
+        assert!(matches!(u.screen, Screen::Login { step: LoginStep::Code, .. }));
+        assert_eq!(u.act(Action::LoginCode("12345".into()), 1.3), vec![], "five digits is not a code");
+        assert_eq!(u.act(Action::LoginCode("123456".into()), 1.4), vec![LocalReq::Code { email: "c@m.com".into(), code: "123456".into() }]);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 1.5);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Entrou como c@m.com"));
+    }
+
+    #[test]
+    fn signing_out_says_so() {
+        let mut u = online();
+        assert_eq!(u.act(Action::MenuSettings, 1.0), vec![]);
+        assert!(matches!(u.screen, Screen::Settings));
+        assert_eq!(u.act(Action::SetDnd(true), 1.1), vec![LocalReq::SetDnd { on: true }]);
+        assert_eq!(u.act(Action::MenuSignOut, 1.2), vec![LocalReq::Logout]);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Você saiu"));
+    }
+
+    #[test]
+    fn compose_validates_before_sending() {
+        let mut u = online();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::To("x".into()), 1.1);
+        u.act(Action::Note("oi".into()), 1.2);
+        assert_eq!(u.act(Action::Send, 1.3), vec![]);
+        assert!(matches!(&u.screen, Screen::Compose { error: Some(e), .. } if e == "Digite um e-mail válido"));
+        u.act(Action::To("c@m.com".into()), 1.4);
+        u.act(Action::Note("".into()), 1.5);
+        assert_eq!(u.act(Action::Send, 1.6), vec![]);
+        assert!(matches!(&u.screen, Screen::Compose { error: Some(e), .. } if e == "Arraste arquivos ou escreva"));
+    }
+
+    #[test]
+    fn compose_sends_and_remembers_the_contact() {
+        let mut u = online();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::AddFiles(vec!["C:/a.png".into()]), 1.1);
+        u.act(Action::AddFiles(vec!["C:/a.png".into(), "C:/b.md".into()]), 1.2);
+        u.act(Action::Note("veja".into()), 1.3);
+        u.act(Action::To("bob@m.com".into()), 1.4);
+        assert_eq!(u.act(Action::Send, 1.5), vec![LocalReq::SendLoose { to: "bob@m.com".into(), message: "veja".into(), files: vec!["C:/a.png".into(), "C:/b.md".into()] }]);
+        assert_eq!(u.contacts.recent[0], "bob@m.com");
+        // the box waits for the daemon: "Enviado" only once it says so
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Enviando para bob…"));
+        u.on_event(LocalEvent::Sent { pkg: "p".into(), to_mailbox: false }, 1.6);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Enviado para bob"));
+    }
+
+    #[test]
+    fn a_refused_send_says_so() {
+        let mut u = online();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::Note("veja".into()), 1.1);
+        u.act(Action::To("ninguem@m.com".into()), 1.2);
+        u.act(Action::Send, 1.3);
+        u.on_event(LocalEvent::Error { code: "unknown_recipient".into() }, 1.4);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Não foi: unknown_recipient"), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn a_late_delivered_notice_does_not_wipe_the_next_request() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.on_event(incoming("p2", Kind::Loose), 1.1);
+        u.act(Action::Accept, 2.0);
+        u.on_event(chats(&["Docs FA"]), 2.1);
+        u.act(Action::Pick(0), 2.2);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p2"));
+        u.on_event(LocalEvent::Delivered { pkg: "p1".into(), chat: "Docs FA".into() }, 3.0);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p2"), "{:?}", u.screen);
+        u.act(Action::MenuSignIn, 3.1);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p2"), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn a_queued_pairing_that_failed_is_dropped() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Pairing), 1.0);
+        u.on_event(incoming("p2", Kind::Pairing), 1.1);
+        // the relay gave up on p2 while it waited behind p1 (it goes to the mailbox)
+        u.on_event(LocalEvent::Pairing { pkg: "p2".into(), peer: None, state: PairState::Failed { reason: proto::msg::FailReason::NotShown, in_mailbox: true } }, 12.0);
+        u.act(Action::Ignore, 13.0);
+        assert!(matches!(u.screen, Screen::Hidden), "{:?}", u.screen);
+    }
+}

@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "handoff-tray"
+version = "0.1.0"
+edition = "2024"
+license = "PolyForm-Shield-1.0.0"
+
+[[bin]]
+name = "handoff-tray"
+path = "src/main.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
+trayui = { path = "../crates/trayui" }
+local = { path = "../crates/local" }
+proto = { path = "../crates/proto" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+futures-util = "0.3"
+tokio-tungstenite = "0.26"
+
+# Rune's own patches, from the same commit: an app that builds Rune must patch these too
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
+
+[profile.release]
+panic = "abort"

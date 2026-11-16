@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# the tray app is its own Windows-only workspace (Rune)
+exclude = ["tray"]
 
 [workspace.package]
 edition = "2024"

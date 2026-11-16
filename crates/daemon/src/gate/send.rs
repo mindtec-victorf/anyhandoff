@@ -94,9 +94,10 @@ impl Gate {
     }
 
     pub(crate) fn pairing_update(&mut self, pkg: String, state: PairState) -> Vec<Action> {
-        let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), state: state.clone() })];
+        let peer = self.origin.get(&pkg).map(|(_, p)| p.clone());
+        let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), peer, state: state.clone() })];
         let final_text = match &state {
-            PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, use handoff_say com conn={}.", conn.b, conn.b_chat, conn.id)),
+            PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, rode no terminal: {} say {} 'sua mensagem'.", conn.b, conn.b_chat, super::cli(), super::conn_arg(&conn.id))),
             PairState::Failed { reason, .. } => self.origin.get(&pkg).map(|(_, peer)| format!("O pareamento com {peer} não aconteceu: {}.", reason_pt(*reason))),
             _ => None,
         };
@@ -178,7 +179,7 @@ mod tests {
         let out = g.on_local(pair(vec![]));
         let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!("{out:?}") };
         let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Paired { conn } });
-        assert!(out.iter().any(|a| matches!(a, Action::Deliver { text, .. } if text.contains("conn=k1"))));
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { text, .. } if text.contains("handoff say k1 '"))), "{out:?}");
     }
 
     #[test]
@@ -226,5 +227,15 @@ mod tests {
         let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!() };
         let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Failed { reason: FailReason::Offline, in_mailbox: false } });
         assert!(out.iter().any(|a| matches!(a, Action::Deliver { text, .. } if text.contains("não responda"))), "{out:?}");
+    }
+
+    #[test]
+    fn pairing_events_name_the_peer_on_the_asking_side() {
+        let (_d, mut g) = gate();
+        g.on_local(pair(vec![]));
+        let out = with_key(&mut g, &KeyPair::generate());
+        let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!() };
+        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Calling });
+        assert!(out.contains(&Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), peer: Some("c@m.com".into()), state: PairState::Calling })), "{out:?}");
     }
 }
