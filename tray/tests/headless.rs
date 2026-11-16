@@ -103,15 +103,15 @@ fn the_cloud_is_drawn_while_a_request_is_open() {
 
 #[test]
 fn the_box_sits_centred_above_the_tray_icon() {
-    // icon at x 1688..1720, y 1168 on a 1920×1200 display at 100 %: the 320×440 window centres on it
+    // icon at x 1688..1720, y 1168 on a 1920×1200 display at 100 %: the 320×500 window centres on it
     let (x, y) = handoff_tray::anchor((1688, 1168, 32, 32), 1.0, (0, 0, 1920, 1200));
-    assert_eq!((x, y), (1704 - 160, 1168 - 440 - 8));
+    assert_eq!((x, y), (1704 - 160, 1168 - 500 - 8));
     // near the right edge it stays on screen
     let (x, _) = handoff_tray::anchor((1900, 1168, 20, 32), 1.0, (0, 0, 1920, 1200));
     assert_eq!(x, 1920 - 320 - 4);
-    // at 150 % the window is 480×660 physical pixels: centred it would cross the right edge
+    // at 150 % the window is 480×750 physical pixels: centred it would cross the right edge
     let (x, y) = handoff_tray::anchor((1688, 1168, 32, 32), 1.5, (0, 0, 1920, 1200));
-    assert_eq!((x, y), (1920 - 480 - 6, 1168 - 660 - 12));
+    assert_eq!((x, y), (1920 - 480 - 6, 1168 - 750 - 12));
 }
 
 /// Every screen, with long and realistic text: no text may leave its box. One run lists every
@@ -137,6 +137,7 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("login", Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: Some("Não deu certo: o relay não respondeu em 15 s".into()) }),
         ("code", Screen::Login { step: LoginStep::Code, email: "alice@ifsolucoes.com".into(), code: String::new(), error: None }),
         ("compose", Screen::Compose { files: vec!["C:/Users/Alice/Documents/relatorio-final-do-chamado-3877857.pdf".into(), "C:/a/tela.png".into()], note: String::new(), to: String::new(), error: Some("Digite um e-mail válido".into()) }),
+        ("compose-typing", Screen::Compose { files: vec!["C:/a/tela.png".into()], note: "Segue o relatório".into(), to: "c".into(), error: Some("Digite um e-mail válido".into()) }),
         ("settings", Screen::Settings),
         ("pin", Screen::PinHint),
         ("menu", Screen::Menu),
@@ -154,12 +155,14 @@ fn every_screen_keeps_its_text_inside_the_box() {
         s.ui.contacts.used("bob.henrique.de.oliveira.santos@ifsolucoes.com");
         s.ui.contacts.toggle_fav("bob.henrique.de.oliveira.santos@ifsolucoes.com");
         s.ui.contacts.used("ana@ifsolucoes.com");
+        if name == "compose-typing" { s.to = rune::TextEdit::new("c"); }
         s.ui.screen = screen;
         s.step_fx(0.0);
         let mut rt = runtime(s);
         for _ in 0..90 { rt.frame(1.0 / 60.0); }
         let els = rt.elements();
         let Some(b) = els.iter().find(|e| e.key.as_deref() == Some("box") && !e.exiting).map(|e| e.rect) else { breaks.push(format!("{name}: no box")); continue };
+        if b[1] < -0.5 || b[0] < -0.5 || b[0] + b[2] > handoff_tray::W + 0.5 || b[1] + b[3] > handoff_tray::H + 0.5 { breaks.push(format!("{name}: the box {:?} leaves the window", b.map(|v| v.round()))) }
         for e in els.iter().filter(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) && !e.exiting && e.opacity > 0.05) {
             let r = e.rect;
             let out = r[0] < b[0] - 0.5 || r[1] < b[1] - 0.5 || r[0] + r[2] > b[0] + b[2] + 0.5 || r[1] + r[3] > b[1] + b[3] + 0.5;

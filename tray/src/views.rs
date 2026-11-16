@@ -188,10 +188,12 @@ fn compose(s: &State, files: &[String], error: Option<&str>) -> El {
         small(files.iter().map(|f| f.rsplit(['\\', '/']).next().unwrap_or(f)).collect::<Vec<_>>().join(", ")).color(c("#64D2FF"))
     };
     let mut sugs = col().gap(2.0);
-    for (i, (email, fav)) in s.ui.contacts.suggestions(&s.to.text).into_iter().take(4).enumerate() {
+    // suggestions only while typing the address, three at most: the box must fit its window
+    let typing = !s.to.text.trim().is_empty();
+    for (i, (email, fav)) in s.ui.contacts.suggestions(&s.to.text).into_iter().filter(|_| typing).take(3).enumerate() {
         let (pick, star) = (email.clone(), email.clone());
         sugs = sugs.child(row().key(&format!("sug-{i}")).h(28.0).px(8.0).center_y().gap(8.0)
-            .child(text(email.clone()).font(type_::LABEL).color(Color::WHITE).grow(1.0))
+            .child(line(email.clone(), type_::LABEL, Color::WHITE).grow(1.0))
             .on_press(move |s: &mut State| { s.to = rune::TextEdit::new(&pick); s.act(Action::To(pick.clone())) })
             .child(text(if fav { "★" } else { "☆" }).key(&format!("fav-{i}")).color(if fav { c("#FFD60A") } else { grey() })
                 .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone())))));

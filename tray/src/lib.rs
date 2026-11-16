@@ -17,7 +17,7 @@ use trayui::ui::{Action, Screen, TrayState, Ui};
 
 /// The window: transparent, with the box anchored at its bottom right (largest box + margin).
 pub const W: f32 = 320.0;
-pub const H: f32 = 440.0;
+pub const H: f32 = 500.0;
 /// The prototype's spring (mass 1, stiffness 210, damping 22): `trayui::motion::spring_from`.
 pub const SPRING: Spring = Spring::new(0.434, 0.241);
 
