@@ -3,9 +3,9 @@
 use std::collections::VecDeque;
 
 use local::{ConnView, LocalChat, LocalEvent, LocalReq, MailView};
-use proto::msg::{Kind, PairState};
+use proto::msg::{FailReason, Kind, PairState};
 
-use crate::contacts::Contacts;
+use crate::contacts::{Contacts, valid_email};
 
 const PILL_SECS: f64 = 2.5;
 
@@ -40,6 +40,18 @@ pub enum Action {
     TrayClick, Accept, Ignore, Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
+}
+
+/// What the asking side reads when its pairing ends.
+pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
+    match state {
+        PairState::Paired { .. } => Some(format!("Pareado com {peer}")),
+        PairState::Failed { reason, .. } => Some(format!("{peer} {}", match reason {
+            FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe (ficou na caixa postal)",
+            FailReason::NotShown => "não recebeu o pedido na tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "atingiu o limite de 3 conexões",
+        })),
+        _ => None,
+    }
 }
 
 pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça \"pega o pacote\"" }
@@ -96,7 +108,23 @@ impl Ui {
 
     pub fn on_event(&mut self, ev: LocalEvent, now: f64) -> Vec<LocalReq> {
         match ev {
-            LocalEvent::State { email, dnd, conns, mailbox } => { self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox; vec![] }
+            LocalEvent::State { email, dnd, conns, mailbox } => {
+                let signed_in = email.clone().filter(|_| matches!(self.screen, Screen::Login { .. }));
+                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox;
+                if let Some(e) = signed_in { self.pill(format!("Entrou como {e}"), now); }
+                vec![]
+            }
+            LocalEvent::Mailbox { items } => { self.mailbox_count = items.len(); self.mailbox = items; vec![] }
+            LocalEvent::CodeSent => { if let Screen::Login { step, error, .. } = &mut self.screen { *step = LoginStep::Code; *error = None; } vec![] }
+            LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(format!("Não deu certo: {code}")); } vec![] }
+            LocalEvent::Pairing { pkg, peer: Some(peer), state } => {
+                if self.busy_with_request() { return vec![]; }
+                match pairing_text(&peer, &state) {
+                    Some(text) => self.pill(text, now),
+                    None => self.screen = Screen::Calling { pkg, peer, state },
+                }
+                vec![]
+            }
             LocalEvent::Incoming { pkg, from, from_chat, kind, summary, files, from_mailbox } => {
                 let req = Request { pkg, from, from_chat, summary, files, from_mailbox, kind };
                 if self.busy_with_request() { self.queue.push_back(req); vec![] } else { self.show(req) }
@@ -138,9 +166,40 @@ impl Ui {
             }
             Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
             Action::Ignore => if self.busy_with_request() { self.next() } else { vec![] },
+            Action::TrayClick => {
+                if self.busy_with_request() { return vec![]; }
+                if self.email.is_none() { self.login_screen(); return vec![]; }
+                if matches!(self.screen, Screen::Panel { .. }) { self.screen = Screen::Hidden; return vec![]; }
+                self.screen = Screen::Panel { tab: Tab::Conns };
+                vec![LocalReq::Conns]
+            }
+            Action::Tab(tab) => { self.screen = Screen::Panel { tab }; if tab == Tab::Mail { vec![LocalReq::FetchMailbox] } else { vec![LocalReq::Conns] } }
+            Action::DiscardMail(pkg) => { self.mailbox.retain(|m| m.pkg != pkg); self.mailbox_count = self.mailbox.len(); vec![LocalReq::DiscardMail { pkg }] }
+            Action::OpenMail(pkg) => { self.mailbox.retain(|m| m.pkg != pkg); self.mailbox_count = self.mailbox.len(); self.screen = Screen::Hidden; vec![LocalReq::OpenMail { pkg }] }
+            Action::EndConn(conn) => vec![LocalReq::End { conn }],
+            Action::MenuSignIn => { self.login_screen(); vec![] }
+            Action::LoginEmail(e) => {
+                let Screen::Login { email, error, .. } = &mut self.screen else { return vec![] };
+                if !valid_email(&e) { *error = Some("Digite um e-mail válido".into()); return vec![]; }
+                *email = e.trim().to_lowercase(); *error = None;
+                vec![LocalReq::Login { email: email.clone() }]
+            }
+            Action::LoginCode(c) => {
+                let Screen::Login { email, code, error, .. } = &mut self.screen else { return vec![] };
+                let c = c.trim().to_string();
+                if c.len() != 6 || !c.chars().all(|x| x.is_ascii_digit()) { *error = Some("O código tem 6 dígitos".into()); return vec![]; }
+                *code = c.clone(); *error = None;
+                vec![LocalReq::Code { email: email.clone(), code: c }]
+            }
+            Action::MenuSettings => { if !self.busy_with_request() { self.screen = Screen::Settings; } vec![] }
+            Action::SetDnd(on) => { self.dnd = on; vec![LocalReq::SetDnd { on }] }
+            Action::MenuSignOut => { self.email = None; self.pill("Você saiu", now); vec![LocalReq::Logout] }
+            Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
             _ => vec![],
         }
     }
+
+    fn login_screen(&mut self) { self.screen = Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: None }; }
 
     pub fn tick(&mut self, now: f64) -> Vec<LocalReq> {
         match &self.screen {
@@ -261,5 +320,82 @@ mod tests {
         assert_eq!(u.tray(), TrayState::Live);
         u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
         assert_eq!(u.tray(), TrayState::Idle);
+    }
+
+    fn mail(pkg: &str) -> local::MailView { local::MailView { pkg: pkg.into(), from: "v@m.com".into(), from_chat: "x".into(), kind: Kind::Loose, summary: "s".into(), at_ms: 1 } }
+
+    #[test]
+    fn tray_click_toggles_the_panel_and_asks_for_state() {
+        let mut u = online();
+        assert_eq!(u.act(Action::TrayClick, 1.0), vec![LocalReq::Conns]);
+        assert!(matches!(u.screen, Screen::Panel { tab: Tab::Conns }));
+        assert_eq!(u.act(Action::TrayClick, 2.0), vec![]);
+        assert!(matches!(u.screen, Screen::Hidden));
+        let mut out = Ui::new(Contacts::default());
+        out.connected(true);
+        out.act(Action::TrayClick, 1.0);
+        assert!(matches!(out.screen, Screen::Login { step: LoginStep::Email, .. }), "signed out → login");
+    }
+
+    #[test]
+    fn mail_tab_fetches_and_discard_removes_locally() {
+        let mut u = online();
+        u.act(Action::TrayClick, 1.0);
+        assert_eq!(u.act(Action::Tab(Tab::Mail), 1.1), vec![LocalReq::FetchMailbox]);
+        u.on_event(LocalEvent::Mailbox { items: vec![mail("m1"), mail("m2")] }, 1.2);
+        assert_eq!(u.act(Action::DiscardMail("m1".into()), 1.3), vec![LocalReq::DiscardMail { pkg: "m1".into() }]);
+        assert_eq!(u.mailbox.iter().map(|m| m.pkg.as_str()).collect::<Vec<_>>(), ["m2"]);
+        assert_eq!(u.act(Action::OpenMail("m2".into()), 1.4), vec![LocalReq::OpenMail { pkg: "m2".into() }]);
+    }
+
+    #[test]
+    fn ending_a_connection_asks_the_daemon() {
+        let mut u = online();
+        assert_eq!(u.act(Action::EndConn("k1".into()), 1.0), vec![LocalReq::End { conn: "k1".into() }]);
+    }
+
+    #[test]
+    fn ai_pairing_shows_calling_then_a_pill() {
+        let mut u = online();
+        u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("c@m.com".into()), state: PairState::Calling }, 1.0);
+        assert!(matches!(&u.screen, Screen::Calling { peer, .. } if peer == "c@m.com"));
+        let conn = proto::msg::Conn { id: "k".into(), a: "c@m.com".into(), a_chat: "x".into(), b: "v@m.com".into(), b_chat: "y".into() };
+        u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("c@m.com".into()), state: PairState::Paired { conn } }, 5.0);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Pareado com c@m.com"));
+        u.tick(7.6);
+        assert!(matches!(u.screen, Screen::Hidden));
+    }
+
+    #[test]
+    fn login_rejects_a_bad_email_without_asking() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        assert_eq!(u.act(Action::LoginEmail("alice@".into()), 1.1), vec![]);
+        assert!(matches!(&u.screen, Screen::Login { error: Some(e), .. } if e == "Digite um e-mail válido"));
+    }
+
+    #[test]
+    fn login_goes_email_code_signed_in() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        assert_eq!(u.act(Action::LoginEmail("c@m.com".into()), 1.1), vec![LocalReq::Login { email: "c@m.com".into() }]);
+        u.on_event(LocalEvent::CodeSent, 1.2);
+        assert!(matches!(u.screen, Screen::Login { step: LoginStep::Code, .. }));
+        assert_eq!(u.act(Action::LoginCode("12345".into()), 1.3), vec![], "five digits is not a code");
+        assert_eq!(u.act(Action::LoginCode("123456".into()), 1.4), vec![LocalReq::Code { email: "c@m.com".into(), code: "123456".into() }]);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 1.5);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Entrou como c@m.com"));
+    }
+
+    #[test]
+    fn signing_out_says_so() {
+        let mut u = online();
+        assert_eq!(u.act(Action::MenuSettings, 1.0), vec![]);
+        assert!(matches!(u.screen, Screen::Settings));
+        assert_eq!(u.act(Action::SetDnd(true), 1.1), vec![LocalReq::SetDnd { on: true }]);
+        assert_eq!(u.act(Action::MenuSignOut, 1.2), vec![LocalReq::Logout]);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Você saiu"));
     }
 }
