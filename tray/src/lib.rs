@@ -123,6 +123,14 @@ pub fn anchor(icon: (i32, i32, i32, i32), scale: f64, display: (i32, i32, u32, u
     (x, y)
 }
 
+/// Debug trace of actions and focus, only when HANDOFF_TRAY_LOG names a file.
+pub fn trace(line: &str) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let f = FILE.get_or_init(|| std::env::var_os("HANDOFF_TRAY_LOG").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()).map(std::sync::Mutex::new));
+    if let Some(f) = f { if let Ok(mut f) = f.lock() { let _ = writeln!(f, "{line}"); } }
+}
+
 fn settings_file() -> PathBuf { contacts_file().with_file_name("settings.json") }
 
 fn contacts_file() -> PathBuf {
@@ -143,12 +151,14 @@ impl State {
     }
 
     pub fn act(&mut self, a: Action) {
+        trace(&format!("{:.2} act {:?}", self.t, a));
         if let Action::DropHover(over) = &a { self.fx.hole.set_over(*over) }
         let before = files_in(&self.ui.screen);
         let r = self.ui.act(a, self.t);
         // each file that lands in the send falls into the black hole
         for _ in before..files_in(&self.ui.screen) { self.fx.hole.throw() }
         self.send(r);
+        trace(&format!("{:.2}   -> {:?}", self.t, std::mem::discriminant(&self.ui.screen)));
         self.after();
     }
 
@@ -310,6 +320,7 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
                 if let Some(t) = &tray { t.set_icon(icon(sh)) }
             }
             if shown.is_none_or(|p| p.visible != sh.visible) {
+                trace(&format!("shell visible={}", sh.visible));
                 if sh.visible {
                     // open right above the dot, wherever the taskbar puts it
                     if let (Some(t), Some(&(scale, display))) = (&tray, SCREEN.get()) {
