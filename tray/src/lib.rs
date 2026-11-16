@@ -33,6 +33,8 @@ pub struct State {
     pub to: TextEdit,
     last: Option<Shell>,
     saved: Contacts,
+    /// The screen the text fields were last filled for.
+    kind: Option<std::mem::Discriminant<Screen>>,
 }
 
 fn contacts_file() -> PathBuf {
@@ -42,7 +44,7 @@ fn contacts_file() -> PathBuf {
 impl State {
     pub fn new() -> State {
         let contacts: Contacts = std::fs::read_to_string(contacts_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        State { ui: Ui::new(contacts.clone()), t: 0.0, out: None, shell: None, last: None, saved: contacts, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
+        State { ui: Ui::new(contacts.clone()), t: 0.0, out: None, shell: None, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
@@ -57,6 +59,7 @@ impl State {
 
     /// After any change: tell the shell when visibility or the tray state moved, and keep contacts on disk.
     pub fn after(&mut self) {
+        self.sync_edits();
         let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some() };
         if self.last != Some(now) {
             self.last = Some(now);
@@ -67,6 +70,19 @@ impl State {
             let f = contacts_file();
             if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
             let _ = std::fs::write(f, serde_json::to_string_pretty(&self.saved).unwrap_or_default());
+        }
+    }
+
+    /// A screen starts with its fields showing what the Ui holds (empty for a new one), never the last use's text.
+    fn sync_edits(&mut self) {
+        let k = std::mem::discriminant(&self.ui.screen);
+        if self.kind == Some(k) { return }
+        self.kind = Some(k);
+        match &self.ui.screen {
+            Screen::Login { email, code, .. } => { self.email = TextEdit::new(email.as_str()); self.code = TextEdit::new(code.as_str()); }
+            Screen::PickChat { query, .. } => self.query = TextEdit::new(query.as_str()),
+            Screen::Compose { note, to, .. } => { self.note = TextEdit::new(note.as_str()); self.to = TextEdit::new(to.as_str()); }
+            _ => {}
         }
     }
 
