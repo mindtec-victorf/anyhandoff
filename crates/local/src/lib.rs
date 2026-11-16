@@ -1,4 +1,6 @@
 //! What the tray app and the MCP server say to the daemon, and the sealed package body.
+pub mod prompt;
+
 use proto::msg::{Kind, PairState};
 use serde::{Deserialize, Serialize};
 

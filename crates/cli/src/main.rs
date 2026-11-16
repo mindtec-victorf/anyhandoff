@@ -8,6 +8,7 @@
 //!   handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]...
 //!   handoff take [--from <email>]                                  "pega o pacote"
 //!   handoff end <conn>                                             end a connection
+//!   handoff prompt                                                 instructions to paste in any AI
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -41,7 +42,7 @@ pub fn pairing_line(s: &PairState) -> String {
     }
 }
 
-const USAGE: &str = "uso: handoff login <email> | watch | status | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]...\n      handoff take [--from <email>]\n      handoff end <conn>";
+const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]...\n      handoff take [--from <email>]\n      handoff end <conn>";
 
 /// The chat-side commands, as the daemon request they become.
 pub fn request(a: &[&str]) -> Result<LocalReq, String> {
@@ -159,6 +160,17 @@ async fn login(email: &str) -> anyhow::Result<()> {
     match done { Ok(r) => r, Err(_) => anyhow::bail!("o relay não respondeu em 15 s. Confira o endereço do relay.") }
 }
 
+/// Prints the instructions any AI with a terminal needs, for this account and this `handoff`.
+async fn prompt() -> anyhow::Result<()> {
+    let mut ws = open().await?;
+    send(&mut ws, &LocalReq::Conns).await?;
+    let email = loop { if let LocalEvent::State { email, .. } = next(&mut ws).await? { break email } };
+    let Some(email) = email else { anyhow::bail!("entre primeiro: handoff login seu@email") };
+    let cli = std::env::current_exe()?.display().to_string().replace('\\', "/");
+    print!("{}", local::prompt::ai_prompt(&email, &cli));
+    Ok(())
+}
+
 async fn status() -> anyhow::Result<()> {
     let mut ws = open().await?;
     send(&mut ws, &LocalReq::Conns).await?;
@@ -220,6 +232,7 @@ async fn main() {
         ["login", email] => login(email).await,
         ["watch"] => watch().await,
         ["status"] => status().await,
+        ["prompt"] => prompt().await,
         ["dnd", on @ ("on" | "off")] => async {
             let mut ws = open().await?;
             send(&mut ws, &LocalReq::SetDnd { on: on == "on" }).await?;

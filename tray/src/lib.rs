@@ -145,6 +145,11 @@ pub fn trace(line: &str) {
     if let Some(f) = f { if let Ok(mut f) = f.lock() { let _ = writeln!(f, "{line}"); } }
 }
 
+/// The `handoff` installed next to this app, as the AI instructions name it (forward slashes).
+pub fn cli_path() -> String {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("handoff.exe"))).map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|| "handoff".into())
+}
+
 fn settings_file() -> PathBuf { contacts_file().with_file_name("settings.json") }
 
 fn contacts_file() -> PathBuf {

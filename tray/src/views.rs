@@ -278,6 +278,9 @@ fn menu(s: &State) -> El {
             .child(item("menu-send", "Novo envio", Color::WHITE, Action::MenuNewSend))
             .child(item("menu-contacts", "Contatos", Color::WHITE, Action::MenuContacts))
             .child(item("menu-settings", "Configurações", Color::WHITE, Action::MenuSettings))
+            .child(row().key("menu-prompt").h(32.0).px(10.0).radius(8.0).center_y()
+                .child(text("Copiar instruções para a IA").font(type_::BODY).color(Color::WHITE))
+                .on_press_tx({ let p = local::prompt::ai_prompt(email, &crate::cli_path()); move |s: &mut State, tx| { tx.copy(p.clone()); s.act(Action::Copied("Instruções copiadas".into())) } }))
             .child(el().w_full().px(10.0).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.12))))
             .child(item("menu-out", "Sair", red(), Action::MenuSignOut)),
         None => col().child(item("menu-in", "Entrar", Color::WHITE, Action::MenuSignIn)),
