@@ -19,7 +19,7 @@ fn red() -> Color { c("#FF6961") }
 pub fn boxed(s: &State, child: El) -> El {
     let screen = &s.ui.screen;
     let (w, h) = box_size(screen, matches!(screen, Screen::Incoming { hover: true, .. }));
-    let pad = match screen { Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, _ => 20.0 };
+    let pad = match screen { Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, Screen::Contacts { .. } => 10.0, _ => 20.0 };
     // the menu is the prototype's dark grey sheet; every other box is pure black
     let fill = if matches!(screen, Screen::Menu) { c("#242426").alpha(0.94) } else { Color::BLACK };
     let mut b = col().key("box").w(w).radius(box_radius(screen)).fill(fill).padding(pad).gap(10.0).child(child);
@@ -70,10 +70,10 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Panel { tab } => panel(s, *tab),
         Screen::Calling { peer, state, .. } => calling(s, peer, state),
         Screen::Login { step, error, .. } => login(s, *step, error.as_deref()),
-        Screen::Compose { files, error, .. } => compose(s, files, error.as_deref()),
+        Screen::Compose { files, note, to, error } => compose(s, files, note, to, error.as_deref()),
         Screen::Settings => settings(s),
         Screen::Menu => menu(s),
-        Screen::Contacts { query } => contacts(s, query),
+        Screen::Contacts { query, sel, draft } => contacts(s, query, *sel, draft.is_some()),
         Screen::PinHint => boxed(s, col().gap(10.0)
             .child(title("Deixe a bolinha à vista"))
             .child(small("O Windows esconde ícones novos na setinha ^ da barra. Arraste a bolinha de lá para a barra: assim você vê quando alguém quer se conectar."))
@@ -185,33 +185,34 @@ fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
     boxed(s, b)
 }
 
-fn compose(s: &State, files: &[String], error: Option<&str>) -> El {
+fn compose(s: &State, files: &[String], note: &str, to: &str, error: Option<&str>) -> El {
     // the black hole is the drop target: what lands there spins in and is gone
     let drop = el().key("drop").size(176.0, 176.0).pixels(&s.fx.hole_px)
         .on_drop_files(|s: &mut State, f: &[std::path::PathBuf], _| { let p = f.iter().map(|x| x.display().to_string()).collect(); s.act(Action::AddFiles(p)) });
-    let hint = if files.is_empty() { small("Arraste arquivos ou escreva") } else {
-        small(files.iter().map(|f| f.rsplit(['\\', '/']).next().unwrap_or(f)).collect::<Vec<_>>().join(", ")).color(c("#64D2FF"))
+    let hint = match files.len() {
+        0 => small("Arraste arquivos ou escreva"),
+        1 => small("1 arquivo").color(c("#64D2FF")),
+        n => small(format!("{n} arquivos")).color(c("#64D2FF")),
     };
-    let mut sugs = col().gap(2.0);
-    // suggestions only while typing the address, two at most: the box must fit its window
-    let typing = !s.to.text.trim().is_empty();
-    for (i, (email, fav)) in s.ui.contacts.suggestions(&s.to.text).into_iter().filter(|_| typing).take(2).enumerate() {
-        let (pick, star) = (email.clone(), email.clone());
-        sugs = sugs.child(row().key(&format!("sug-{i}")).h(28.0).px(8.0).center_y().gap(8.0)
-            .child(line(email.clone(), type_::LABEL, Color::WHITE).grow(1.0))
-            .on_press(move |s: &mut State| { s.to = rune::TextEdit::new(&pick); s.act(Action::To(pick.clone())) })
-            .child(text(if fav { "★" } else { "☆" }).key(&format!("fav-{i}")).color(if fav { c("#FFD60A") } else { grey() })
-                .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone())))));
+    // the files as chips, two at most and "+n" for the rest
+    let mut chips = row().gap(6.0).center();
+    for f in files.iter().take(2) {
+        chips = chips.child(row().h(26.0).px(10.0).radius(13.0).fill(Color::WHITE.alpha(0.08)).center_y()
+            .child(line(f.rsplit(['\\', '/']).next().unwrap_or(f).to_string(), type_::LABEL, c("#EBEBF5").alpha(0.8)).max_w(110.0)));
     }
-    // the hole and its hint are centred; the fields and the button take the box's width
+    if files.len() > 2 { chips = chips.child(small(format!("+{}", files.len() - 2))) }
+    let ready = !files.is_empty() || !note.trim().is_empty();
+    // step one of the prototype: what to send; the recipient comes next ("Escolher contato")
+    let label = if to.is_empty() { "Escolher contato".to_string() } else { format!("Enviar para {}", trayui::contacts::display_name(to)) };
+    let go = el().key("send").h(38.0).w_full().radius(19.0).fill(if ready { blue() } else { blue().alpha(0.35) }).center()
+        .child(text(label).font(type_::BODY).color(if ready { Color::WHITE } else { Color::WHITE.alpha(0.5) }))
+        .on_press(|s: &mut State| s.act(Action::ChooseContact));
     let mut b = col().gap(8.0)
         .child(col().w_full().items_center().gap(4.0).child(drop).child(hint))
+        .child(chips.w_full())
         .child(field(text_input(&s.note, type_::BODY).key("note").w_full().h(40.0).color(Color::WHITE).placeholder("O que você quer passar adiante?", grey())
             .on_edit(|s: &mut State| &mut s.note).on_input_change(|s: &mut State, _| { let n = s.note.text.clone(); s.act(Action::Note(n)) })))
-        .child(field(text_input(&s.to, type_::BODY).key("to").w_full().single_line().color(Color::WHITE).placeholder("Para: e-mail", grey())
-            .on_edit(|s: &mut State| &mut s.to).on_input_change(|s: &mut State, _| { let t = s.to.text.clone(); s.act(Action::To(t)) })))
-        .child(sugs.w_full())
-        .child(button("send", "Enviar", true).w_full().on_press(|s: &mut State| s.act(Action::Send)));
+        .child(go);
     if let Some(e) = error { b = b.child(text(e.to_string()).key("compose-error").font(type_::LABEL).color(red())); }
     boxed(s, b)
 }
@@ -251,18 +252,40 @@ fn menu(s: &State) -> El {
     boxed(s, items)
 }
 
-/// Favourites first, then recents; the star keeps someone at the top, a tap sends to them.
-fn contacts(s: &State, _query: &str) -> El {
-    let mut list = col().gap(2.0);
-    let all = s.ui.contacts.suggestions("");
-    if all.is_empty() { list = list.child(small("Ninguém ainda. Quem você enviar aparece aqui.")); }
-    for (i, (email, fav)) in all.into_iter().take(8).enumerate() {
-        let (send, star) = (email.clone(), email.clone());
-        list = list.child(row().key(&format!("contact-{i}")).h(32.0).px(8.0).gap(8.0).center_y()
-            .child(line(email.clone(), type_::BODY, Color::WHITE).grow(1.0))
-            .on_press(move |s: &mut State| s.act(Action::SendTo(send.clone())))
-            .child(text(if fav { "★" } else { "☆" }).key(&format!("star-{i}")).color(if fav { c("#FFD60A") } else { grey() })
-                .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone())))));
+/// The prototype's contact list: a search line, sections, and rows with an orb, the name, the
+/// address and a star. Picking a row sends the draft (from "Escolher contato") or starts a send.
+fn contacts(s: &State, query: &str, sel: usize, sending: bool) -> El {
+    let search = row().gap(8.0).center_y().px(10.0).pb(12.0)
+        .child(text("⌕").font(type_::BODY).color(grey()))
+        .child(text_input(&s.who, type_::BODY).key("who").single_line().grow(1.0).color(Color::WHITE)
+            .placeholder(if sending { "Para: nome ou e-mail" } else { "Buscar contato" }, grey())
+            .on_edit(|s: &mut State| &mut s.who)
+            .on_input_change(|s: &mut State, _| { let q = s.who.text.clone(); s.act(Action::ContactQuery(q)) })
+            .on_submit(|s: &mut State, _| { if let Screen::Contacts { sel, .. } = s.ui.screen { s.act(Action::ContactPick(sel)) } }));
+    let mut list = col().gap(0.0);
+    let mut i = 0usize;
+    for (label, rows) in s.ui.contacts.sections(query) {
+        if rows.is_empty() { continue }
+        list = list.child(text(label).font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)).px(10.0).pt(10.0).pb(4.0));
+        for r in rows {
+            let idx = i;
+            let star = r.email.clone();
+            let [rr, gg, bb] = trayui::fx::hsl(trayui::contacts::hue_of(&r.email), 1.0, 0.5);
+            let name = if r.invite { format!("Convidar {}", r.email) } else { trayui::contacts::display_name(&r.email).to_string() };
+            let sub = if r.invite { "recebe um convite por e-mail".to_string() } else { r.email.clone() };
+            let mut li = row().key(&format!("contact-{idx}")).h(44.0).px(10.0).gap(10.0).radius(12.0).center_y()
+                .fill(if idx == sel { Color::WHITE.alpha(0.08) } else { Color::TRANSPARENT })
+                .child(el().size(28.0, 28.0).radius(14.0).fill(c(&format!("#{rr:02x}{gg:02x}{bb:02x}")).alpha(0.55)).border(0.5, Color::WHITE.alpha(0.2)))
+                .child(col().grow(1.0).shrink().child(line(name, type_::BODY, Color::WHITE)).child(line(sub, type_::LABEL, c("#EBEBF5").alpha(0.36))))
+                .on_press(move |s: &mut State| s.act(Action::ContactPick(idx)));
+            if !r.invite {
+                li = li.child(text(if r.fav { "★" } else { "☆" }).key(&format!("star-{idx}")).color(if r.fav { c("#FFD60A") } else { c("#EBEBF5").alpha(0.28) })
+                    .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone()))));
+            }
+            list = list.child(li);
+            i += 1;
+        }
     }
-    boxed(s, col().gap(10.0).child(title("Contatos")).child(list))
+    if i == 0 { list = list.child(text("Ninguém encontrado. Digite o e-mail completo.").font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)).wrap().px(10.0).py(12.0)) }
+    boxed(s, col().child(search).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.1))).child(list))
 }

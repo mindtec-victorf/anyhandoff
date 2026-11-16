@@ -36,6 +36,8 @@ pub struct State {
     pub query: TextEdit,
     pub note: TextEdit,
     pub to: TextEdit,
+    /// The contact list's search.
+    pub who: TextEdit,
     pub fx: Fx,
     /// The box has the keyboard focus (the window's `on_focus`).
     pub focused: bool,
@@ -149,7 +151,7 @@ impl State {
         let settings = Settings::load(&settings_file());
         let mut ui = Ui::new(contacts.clone());
         ui.hue = settings.hue;
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
@@ -217,6 +219,7 @@ impl State {
             Screen::Login { email, code, .. } => { self.email = TextEdit::new(email.as_str()); self.code = TextEdit::new(code.as_str()); }
             Screen::PickChat { query, .. } => self.query = TextEdit::new(query.as_str()),
             Screen::Compose { note, to, .. } => { self.note = TextEdit::new(note.as_str()); self.to = TextEdit::new(to.as_str()); }
+            Screen::Contacts { query, .. } => self.who = TextEdit::new(query.as_str()),
             _ => {}
         }
     }
@@ -287,6 +290,12 @@ fn make_tray(sh: Shell, handle: AppHandle<State>) -> Option<Tray> {
 
 /// Esc closes whatever box is open (a request is never dismissed by a stray key).
 pub fn on_key(s: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+    // the contact list: arrows move the highlight, Esc goes back to the send (Enter is the field's submit)
+    if matches!(s.ui.screen, Screen::Contacts { .. }) {
+        let a = match ev.key { rune::Key::Up => Action::ContactMove(-1), rune::Key::Down => Action::ContactMove(1), rune::Key::Escape => Action::Back, _ => return false };
+        s.act(a);
+        return true;
+    }
     if ev.key == rune::Key::Escape && !matches!(s.ui.screen, Screen::Hidden) { s.act(Action::Close); return true }
     false
 }
