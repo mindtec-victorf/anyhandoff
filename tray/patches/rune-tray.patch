@@ -167,3 +167,56 @@ index 8d7a72a..cdcbf9a 100644
  }
  
  /// The windows of the trays alive now, so a fast exit can take their icons off the
+diff --git a/crates/rune/src/window/draw.rs b/crates/rune/src/window/draw.rs
+index 3df6003..e04c730 100644
+--- a/crates/rune/src/window/draw.rs
++++ b/crates/rune/src/window/draw.rs
+@@ -376,7 +376,7 @@ impl<S: 'static> Host<S> {
+         // `Frame::draw_ui` included.
+         #[cfg(target_os = "windows")]
+         let part = {
+-            let whole = if l.alpha.is_some() { Some("alpha") } else if images_changed { Some("image") }
++            let whole = if l.alpha.is_some() { Some("alpha") } else if rt.clear_color()[3] < 1.0 { Some("transparent") } else if images_changed { Some("image") }
+                 else if !l.config.usage.contains(wgpu::TextureUsages::COPY_DST) { Some("no copies") } else { None };
+             match l.native.damage.plan(&rt.instances, size, rt.clear_color(), whole.is_none()) {
+                 super::damage::Plan::All(why) => { whole_why = Some(whole.unwrap_or(why)); None }
+diff --git a/crates/rune/src/window/spec.rs b/crates/rune/src/window/spec.rs
+index b073401..63f1c9c 100644
+--- a/crates/rune/src/window/spec.rs
++++ b/crates/rune/src/window/spec.rs
+@@ -75,6 +75,8 @@ pub struct WindowOptions {
+     /// Clicks, and so hover, pass to whatever is below.
+     pub click_through: bool,
+     pub always_on_top: bool,
++    /// Windows: no taskbar button, as a tray popover (a tool window elsewhere has no meaning).
++    pub skip_taskbar: bool,
+     pub visible: bool,
+     /// Physical desktop coordinates, not points. Use a display's position unchanged.
+     pub position: Option<(i32, i32)>,
+@@ -94,7 +96,7 @@ impl Default for WindowOptions {
+     fn default() -> Self {
+         Self {
+             transparent: false, borderless: false, click_through: false,
+-            always_on_top: false, visible: true, position: None, physical_size: None,
++            always_on_top: false, skip_taskbar: false, visible: true, position: None, physical_size: None,
+             min_size: None, max_size: None, resizable: true,
+         }
+     }
+@@ -118,7 +120,7 @@ impl WindowOptions {
+     /// One transparent, borderless, topmost, click-through overlay covering this display.
+     pub fn overlay(display: &Display) -> Self {
+         Self {
+-            transparent: true, borderless: true, click_through: true, always_on_top: true,
++            transparent: true, borderless: true, click_through: true, always_on_top: true, skip_taskbar: true,
+             visible: true, position: Some(display.position), physical_size: Some(display.size),
+             min_size: Some((0.0, 0.0)), max_size: None, resizable: true,
+         }
+@@ -156,6 +158,8 @@ impl WindowOptions {
+         if let Some((w, h)) = self.max_size { attrs = attrs.with_max_inner_size(LogicalSize::new(w, h)); }
+         if let Some((x, y)) = self.position { attrs = attrs.with_position(PhysicalPosition::new(x, y)); }
+         if let Some((w, h)) = self.physical_size { attrs = attrs.with_inner_size(PhysicalSize::new(w, h)); }
++        #[cfg(target_os = "windows")]
++        if self.skip_taskbar { use winit::platform::windows::WindowAttributesExtWindows; attrs = attrs.with_skip_taskbar(true); }
+         attrs
+     }
+ }
