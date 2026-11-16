@@ -30,6 +30,8 @@ fn clicking_accept_then_a_chat_sends_accept() {
     s.ui.on_event(LocalEvent::Incoming { pkg: "p1".into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind: Kind::Loose, summary: "Oi".into(), files: 0, from_mailbox: false }, 0.0);
     // the buttons show while the pointer is over the box, as in the prototype
     s.act(trayui::ui::Action::Hover(true));
+    // past the first 0.9 s, when the request stops "thinking"
+    s.t = 1.0;
     let mut rt = runtime(s);
     click(&mut rt, "accept");
     // as the daemon link does in the app: change the state through the runtime so the view re-runs
