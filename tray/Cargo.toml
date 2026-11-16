@@ -35,8 +35,3 @@ accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5
 
 [profile.release]
 panic = "abort"
-
-# Rune is one big crate: at opt-level 3 its build needs more than the 2 GB cap the dev machine
-# allows. The UI code tolerates level 1; the effects (trayui) keep level 3.
-[profile.release.package.rune]
-opt-level = 1
