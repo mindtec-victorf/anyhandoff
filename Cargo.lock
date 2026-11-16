@@ -1831,6 +1831,7 @@ dependencies = [
  "local",
  "proto",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
