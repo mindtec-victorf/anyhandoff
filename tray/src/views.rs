@@ -190,15 +190,36 @@ fn panel(s: &State, tab: Tab) -> El {
 
 fn calling(s: &State, peer: &str, state: &proto::msg::PairState) -> El {
     use proto::msg::PairState::*;
-    let (head, status, joined) = match state {
-        Calling => (format!("Chamando {}…", local_part(peer)), "Entregue · na tela".to_string(), 0.5),
-        Delivered => (format!("Chamando {}…", local_part(peer)), "✓ entregue · na tela".to_string(), 0.6),
-        OnScreen { remaining_ms } => (format!("{} está vendo", local_part(peer)), format!("{} s para aceitar", remaining_ms / 1000), 1.0),
-        _ => (local_part(peer).to_string(), String::new(), 1.0),
+    use trayui::ui::{FailChoice, fail_choices, fail_text};
+    let threads = el().key("threads").size(232.0, 120.0).pixels(&s.fx.threads_px);
+    // a failed call: what happened, and the choice the prototype offers for it
+    if let Some((head, why)) = fail_text(&s.ui.screen) {
+        let mut acts = row().gap(8.0).w_full();
+        for ch in fail_choices(&s.ui.screen) {
+            let (key, label, primary, a) = match ch {
+                FailChoice::Discard => ("fail-discard", "Descartar", false, Action::Discard),
+                FailChoice::Mailbox => ("fail-mailbox", "Caixa postal", true, Action::KeepInMailbox),
+                FailChoice::Cancel => ("fail-cancel", "Cancelar", false, Action::Close),
+                FailChoice::SeeConns => ("fail-conns", "Ver conexões", true, Action::Tab(Tab::Conns)),
+                FailChoice::Close => ("fail-close", "Fechar", true, Action::Close),
+            };
+            acts = acts.child(button(key, label, primary).grow(1.0).on_press(move |s: &mut State| s.act(a.clone())));
+        }
+        return boxed(s, col().items_center().h_full()
+            .child(threads)
+            .child(title(head).align(Align::Center).max_lines(2).mt(14.0))
+            .child(small(why).align(Align::Center).mt(6.0))
+            .child(el().grow(1.0))
+            .child(acts));
+    }
+    let (head, status) = match state {
+        Calling => (format!("Chamando {}…", local_part(peer)), "Entregue · na tela".to_string()),
+        Delivered => (format!("Chamando {}…", local_part(peer)), "✓ entregue · na tela".to_string()),
+        OnScreen { remaining_ms } => (format!("{} está vendo", local_part(peer)), format!("{} s para aceitar", remaining_ms / 1000)),
+        _ => (local_part(peer).to_string(), String::new()),
     };
-    let _ = joined;
     boxed(s, col().items_center()
-        .child(el().key("threads").size(232.0, 120.0).pixels(&s.fx.threads_px))
+        .child(threads)
         .child(title(head).align(Align::Center).max_lines(1).mt(14.0)).child(line(peer.to_string(), type_::LABEL, grey()).mt(6.0)).child(small(status).mt(6.0)))
 }
 

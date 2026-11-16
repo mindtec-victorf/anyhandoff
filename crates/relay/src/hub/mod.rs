@@ -55,6 +55,7 @@ impl Hub {
             ClientMsg::FetchMailbox => self.fetch_mailbox(sid, &email),
             ClientMsg::OpenMail { pkg } => self.open_mail(sid, &email, &pkg),
             ClientMsg::DiscardMail { pkg } => self.discard_mail(sid, &email, &pkg),
+            ClientMsg::Recall { pkg, to } => self.recall(sid, &email, &pkg, &to),
             ClientMsg::Receipt { pkg, stage } => self.receipt(now, &email, &pkg, stage),
             ClientMsg::Busy { pkg } => self.busy(now, &email, &pkg),
             ClientMsg::Accept { pkg, chat } => self.accept(now, sid, &email, &pkg, chat),

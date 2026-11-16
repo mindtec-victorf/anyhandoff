@@ -268,7 +268,9 @@ impl State {
 
     /// Something on screen moves: the countdown, the threads or a pill that will expire.
     pub fn animating(&self) -> bool {
-        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Calling { .. } | Screen::Pill { .. })
+        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Pill { .. })
+            // a failed call stays for the choice, but its threads stop once they have faded
+            || matches!(self.ui.screen, Screen::Calling { .. }) && !self.fx.threads.faded()
             // a send left open behind other windows stops turning (no CPU for nobody)
             || matches!(self.ui.screen, Screen::Compose { .. }) && (self.focused || self.fx.hole.busy())
     }

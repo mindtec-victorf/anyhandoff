@@ -52,13 +52,41 @@ pub enum Screen {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    SetHost(bool), HostUp(String), HostFailed(String), Copied(String),
+    SetHost(bool), HostUp(String), HostFailed(String), Copied(String), Discard, KeepInMailbox,
     TrayClick, TrayRightClick, MenuContacts, SendTo(String), ChooseContact, ContactQuery(String), ContactMove(i32), ContactPick(usize), Back, DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
 }
 
 /// What the asking side reads when its pairing ends.
+/// What a failed call offers, by reason (spec §12: the person chooses, case by case).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FailChoice { Discard, Mailbox, Cancel, SeeConns, Close }
+
+pub fn fail_choices(screen: &Screen) -> Vec<FailChoice> {
+    match screen {
+        Screen::Calling { state: PairState::Failed { reason: FailReason::Limit, .. }, .. } => vec![FailChoice::Cancel, FailChoice::SeeConns],
+        Screen::Calling { state: PairState::Failed { in_mailbox: true, .. }, .. } => vec![FailChoice::Discard, FailChoice::Mailbox],
+        Screen::Calling { state: PairState::Failed { .. }, .. } => vec![FailChoice::Close],
+        _ => vec![],
+    }
+}
+
+/// The failed call's title and line, as the prototype words them.
+pub fn fail_text(screen: &Screen) -> Option<(String, String)> {
+    let Screen::Calling { peer, state: PairState::Failed { reason, .. }, .. } = screen else { return None };
+    let n = crate::contacts::display_name(peer);
+    let (t, l) = match reason {
+        FailReason::Offline => (format!("{n} está offline"), "Tente de novo quando ele voltar".to_string()),
+        FailReason::Busy => (format!("{n} está ocupado"), "Ele está em outra conversa".to_string()),
+        FailReason::Dnd => (format!("{n} está ocupado"), "Em não perturbe".to_string()),
+        FailReason::NotShown => (format!("Não chegou à tela de {n}"), "O app recebeu, mas não exibiu em 10 s".to_string()),
+        FailReason::NoAnswer => (format!("{n} não respondeu"), "O pedido ficou 30 s na tela".to_string()),
+        FailReason::Limit => ("Limite de 3 conexões".to_string(), "Encerre uma para parear".to_string()),
+    };
+    Some((t, l))
+}
+
 pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
     match state {
         PairState::Paired { .. } => Some(format!("Pareado com {peer}")),
@@ -161,7 +189,8 @@ impl Ui {
             LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(format!("Não deu certo: {code}")); } vec![] }
             LocalEvent::Pairing { pkg, peer: Some(peer), state } => {
                 if self.busy_with_request() { return vec![]; }
-                match pairing_text(&peer, &state) {
+                // a failed call waits for the person's choice (discard or mailbox, spec §12)
+                match pairing_text(&peer, &state).filter(|_| !matches!(state, PairState::Failed { .. })) {
                     Some(text) => self.pill(text, now),
                     None => self.screen = Screen::Calling { pkg, peer, state },
                 }
@@ -190,6 +219,7 @@ impl Ui {
                 if let Screen::PickChat { chats: c, .. } = &mut self.screen { *c = chats; }
                 vec![]
             }
+            LocalEvent::Recalled { ok, .. } => { self.note(if ok { "Descartado" } else { "Já foi entregue" }, now); vec![] }
             LocalEvent::Delivered { chat, .. } => { self.note(format!("Entregue em {chat}"), now); vec![] }
             LocalEvent::Sent { to_mailbox, .. } => {
                 if let Some(n) = self.sending.take() { self.note(if to_mailbox { format!("Ficou na caixa postal de {n}") } else { format!("Enviado para {n}") }, now); }
@@ -275,6 +305,16 @@ impl Ui {
                 vec![]
             }
             Action::SetHost(on) => { self.host = if on { HostState::Starting } else { HostState::Off }; vec![] }
+            Action::Discard => {
+                let Screen::Calling { pkg, peer, state: PairState::Failed { in_mailbox: true, .. } } = &self.screen else { return vec![] };
+                vec![LocalReq::Recall { pkg: pkg.clone(), to: peer.clone() }]
+            }
+            Action::KeepInMailbox => {
+                let Screen::Calling { peer, .. } = &self.screen else { return vec![] };
+                let n = crate::contacts::display_name(peer).to_string();
+                self.pill(format!("Na caixa postal de {n}"), now);
+                vec![]
+            }
             Action::Copied(what) => { self.note(what, now); vec![] }
             Action::HostUp(url) => { self.host = HostState::On { url }; vec![] }
             Action::HostFailed(why) => { self.host = HostState::Failed(why); vec![] }
@@ -806,5 +846,48 @@ mod tests {
         assert_eq!(ago(now - 2 * 3_600_000, now), "2 h");
         assert_eq!(ago(now - 30 * 3_600_000, now), "ontem");
         assert_eq!(ago(now - 3 * 86_400_000, now), "3 dias");
+    }
+
+    fn failed(reason: FailReason, in_mailbox: bool) -> LocalEvent {
+        LocalEvent::Pairing { pkg: "q".into(), peer: Some("bob@m.com".into()), state: PairState::Failed { reason, in_mailbox } }
+    }
+
+    #[test]
+    fn a_failed_call_offers_discard_or_mailbox() {
+        let mut u = online();
+        u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("bob@m.com".into()), state: PairState::Calling }, 1.0);
+        u.on_event(failed(FailReason::NoAnswer, true), 2.0);
+        assert!(matches!(&u.screen, Screen::Calling { state: PairState::Failed { .. }, .. }), "stays on screen: {:?}", u.screen);
+        assert_eq!(fail_choices(&u.screen), vec![FailChoice::Discard, FailChoice::Mailbox]);
+        assert_eq!(u.act(Action::Discard, 2.1), vec![LocalReq::Recall { pkg: "q".into(), to: "bob@m.com".into() }]);
+        u.on_event(LocalEvent::Recalled { pkg: "q".into(), ok: true }, 2.2);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Descartado"));
+    }
+
+    #[test]
+    fn keeping_it_in_the_mailbox_says_where_it_is() {
+        let mut u = online();
+        u.on_event(failed(FailReason::Dnd, true), 1.0);
+        assert_eq!(u.act(Action::KeepInMailbox, 1.1), vec![]);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Na caixa postal de bob"));
+    }
+
+    #[test]
+    fn a_recall_too_late_says_it_was_delivered() {
+        let mut u = online();
+        u.on_event(failed(FailReason::NoAnswer, true), 1.0);
+        u.act(Action::Discard, 1.1);
+        u.on_event(LocalEvent::Recalled { pkg: "q".into(), ok: false }, 1.2);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Já foi entregue"));
+    }
+
+    #[test]
+    fn the_limit_offers_the_connections() {
+        let mut u = online();
+        u.on_event(failed(FailReason::Limit, false), 1.0);
+        assert_eq!(fail_choices(&u.screen), vec![FailChoice::Cancel, FailChoice::SeeConns]);
+        u.on_event(failed(FailReason::Offline, false), 2.0);
+        assert_eq!(fail_choices(&u.screen), vec![FailChoice::Close]);
+        assert_eq!(fail_text(&u.screen), Some(("bob está offline".into(), "Tente de novo quando ele voltar".into())));
     }
 }

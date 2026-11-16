@@ -134,6 +134,8 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("conns-empty", Screen::Panel { tab: Tab::Conns }),
         ("mail", Screen::Panel { tab: Tab::Mail }),
         ("calling", Screen::Calling { pkg: "p2".into(), peer: "bob.henrique@ifsolucoes.com".into(), state: PairState::OnScreen { remaining_ms: 30000 } }),
+        ("call-failed", Screen::Calling { pkg: "p3".into(), peer: "bob.henrique.de.oliveira@ifsolucoes.com".into(), state: PairState::Failed { reason: proto::msg::FailReason::NotShown, in_mailbox: true } }),
+        ("call-limit", Screen::Calling { pkg: "p4".into(), peer: "bob@ifsolucoes.com".into(), state: PairState::Failed { reason: proto::msg::FailReason::Limit, in_mailbox: false } }),
         ("login", Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: Some("Não deu certo: o relay não respondeu em 15 s".into()) }),
         ("code", Screen::Login { step: LoginStep::Code, email: "alice@ifsolucoes.com".into(), code: String::new(), error: None }),
         ("compose", Screen::Compose { files: vec!["C:/Users/Alice/Documents/relatorio-final-do-chamado-3877857.pdf".into(), "C:/a/tela.png".into()], note: String::new(), to: String::new(), error: Some("Digite um e-mail válido".into()) }),

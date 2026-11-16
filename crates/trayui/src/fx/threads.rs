@@ -30,6 +30,9 @@ impl Threads {
         self.search = goal == ThreadGoal::Calling;
     }
 
+    /// A failed call's threads have receded and faded: nothing left to draw.
+    pub fn faded(&self) -> bool { self.g.alpha == 0.0 && self.v.alpha < 0.01 }
+
     pub fn step(&mut self, dt: f32) {
         let e = (dt * 2.2).min(1.0);
         let ease = |v: &mut f32, g: f32| *v += (g - *v) * e;

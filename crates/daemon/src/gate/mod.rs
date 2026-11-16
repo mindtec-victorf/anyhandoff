@@ -105,6 +105,7 @@ impl Gate {
             LocalReq::FetchMailbox => vec![Action::Relay(ClientMsg::FetchMailbox)],
             LocalReq::OpenMail { pkg } => vec![Action::Relay(ClientMsg::OpenMail { pkg })],
             LocalReq::DiscardMail { pkg } => { self.mailbox = self.mailbox.saturating_sub(1); vec![Action::Relay(ClientMsg::DiscardMail { pkg })] }
+            LocalReq::Recall { pkg, to } => vec![Action::Relay(ClientMsg::Recall { pkg, to })],
             LocalReq::ToMailbox { pkg } => vec![Action::Relay(ClientMsg::ToMailbox { pkg })],
             LocalReq::Discard { .. } => vec![Action::Ui(LocalEvent::Ok)],
             LocalReq::Take { from, .. } => self.take(from),
@@ -124,6 +125,7 @@ impl Gate {
             ServerMsg::Mailbox { items } => self.mailbox_list(items),
             ServerMsg::Peer { conn, from, text } => self.peer_in(conn, from, &text),
             ServerMsg::Ended { conn } => self.ended(conn),
+            ServerMsg::Recalled { pkg, ok } => vec![Action::Ui(LocalEvent::Recalled { pkg, ok })],
             ServerMsg::Welcome { email, conns } => self.welcome(email, conns),
             _ => vec![],
         }
