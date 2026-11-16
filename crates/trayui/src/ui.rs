@@ -63,6 +63,9 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
 /// How a chat reads in the list: its name and where it lives.
 pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.app { "app" } else { "terminal" }) }
 
+/// A tray click this soon after a blur is the same gesture that blurred the box.
+const BLUR_CLICK_SECS: f64 = 0.35;
+
 /// The five colours, as the prototype offers them.
 pub const HUES: [(f32, &str); 5] = [(211.0, "Azul"), (145.0, "Verde"), (265.0, "Roxo"), (28.0, "Laranja"), (330.0, "Rosa")];
 
@@ -79,6 +82,8 @@ pub struct Ui {
     pub up: bool,
     /// The user's colour (`HUES`).
     pub hue: f32,
+    /// When a blur last closed a box: the tray click that caused it must not reopen it.
+    blurred_at: Option<f64>,
     queue: VecDeque<Request>,
     /// Who the loose send in flight goes to, until the daemon answers.
     sending: Option<String>,
@@ -86,7 +91,7 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, queue: VecDeque::new(), sending: None }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, blurred_at: None, queue: VecDeque::new(), sending: None }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -179,6 +184,8 @@ impl Ui {
 
     pub fn act(&mut self, a: Action, now: f64) -> Vec<LocalReq> {
         match a {
+            // pressing the dot blurs the box before its click arrives: that click only closed it
+            Action::TrayClick | Action::TrayRightClick if self.blurred_at.take().is_some_and(|t| now - t < BLUR_CLICK_SECS) => vec![],
             Action::Accept => match std::mem::replace(&mut self.screen, Screen::Hidden) {
                 Screen::Incoming { req, deadline, .. } => { self.screen = Screen::PickChat { req, deadline, chats: vec![], query: String::new() }; vec![LocalReq::ListChats] }
                 other => { self.screen = other; vec![] }
@@ -213,7 +220,7 @@ impl Ui {
             }
             // clicking elsewhere closes what is only browsed; a request, a send or a login stays
             Action::Blur => {
-                if matches!(self.screen, Screen::Menu | Screen::Panel { .. } | Screen::Contacts { .. } | Screen::Settings) { self.screen = Screen::Hidden }
+                if matches!(self.screen, Screen::Menu | Screen::Panel { .. } | Screen::Contacts { .. } | Screen::Settings) { self.screen = Screen::Hidden; self.blurred_at = Some(now) }
                 vec![]
             }
             Action::SetHue(h) => { self.hue = h; vec![] }
@@ -627,5 +634,23 @@ mod tests {
         u.on_event(incoming("p1", Kind::Loose), 1.2);
         u.act(Action::Blur, 1.3);
         assert!(matches!(u.screen, Screen::Incoming { .. }));
+    }
+
+    #[test]
+    fn clicking_the_dot_to_close_does_not_reopen() {
+        // the mouse-down on the taskbar blurs the box first, then the tray click arrives
+        let mut u = online();
+        u.act(Action::TrayClick, 1.0);
+        assert!(matches!(u.screen, Screen::Panel { .. }));
+        u.act(Action::Blur, 2.0);
+        u.act(Action::TrayClick, 2.1);
+        assert!(matches!(u.screen, Screen::Hidden), "{:?}", u.screen);
+        u.act(Action::TrayRightClick, 3.0);
+        u.act(Action::Blur, 4.0);
+        u.act(Action::TrayRightClick, 4.1);
+        assert!(matches!(u.screen, Screen::Hidden), "{:?}", u.screen);
+        // a click well after a blur opens as usual
+        u.act(Action::TrayClick, 5.0);
+        assert!(matches!(u.screen, Screen::Panel { .. }));
     }
 }

@@ -37,6 +37,8 @@ pub struct State {
     pub note: TextEdit,
     pub to: TextEdit,
     pub fx: Fx,
+    /// The box has the keyboard focus (the window's `on_focus`).
+    pub focused: bool,
     settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
@@ -133,7 +135,7 @@ impl State {
         let settings = Settings::load(&settings_file());
         let mut ui = Ui::new(contacts.clone());
         ui.hue = settings.hue;
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
@@ -190,7 +192,9 @@ impl State {
 
     /// Something on screen moves: the countdown, the threads or a pill that will expire.
     pub fn animating(&self) -> bool {
-        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Calling { .. } | Screen::Pill { .. } | Screen::Compose { .. })
+        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Calling { .. } | Screen::Pill { .. })
+            // a send left open behind other windows stops turning (no CPU for nobody)
+            || matches!(self.ui.screen, Screen::Compose { .. }) && (self.focused || self.fx.hole.busy())
     }
 
     /// Advances and draws the effect of the screen on show; nothing runs for the others.
@@ -273,14 +277,15 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
                     if !zone_up && let Some(r) = t.icon_rect() && drag_near(r, at, since.elapsed().as_millis() as u64, moved, scale) {
                         let side = (ZONE as f64 * scale).round() as i32;
                         zone.set_position((r.0 + r.2 / 2 - side / 2, r.1 + r.3 / 2 - side / 2));
-                        zone.open();
+                        // shown without taking the focus: the drag source keeps it, the box stays open
+                        zone.show();
                         zone_up = true;
                     }
                 } else {
                     press = None;
                     // the drop arrives as the button rises: give it a moment before the zone goes
                     if zone_up && released.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_millis(600) {
-                        zone.close();
+                        zone.hide();
                         zone_up = false;
                         released = None;
                     }

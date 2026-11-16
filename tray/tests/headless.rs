@@ -186,3 +186,15 @@ fn a_drag_near_the_dot_wakes_the_drop_zone() {
     assert!(!drag_near(icon, (1500, 1000), 300, 40, 1.0), "too far from the dot");
     assert!(drag_near(icon, (1704 - 120, 1184), 300, 40, 1.5), "the reach grows with the scale");
 }
+
+#[test]
+fn a_forgotten_send_stops_animating() {
+    let (mut s, _rx) = signed_in();
+    s.act(trayui::ui::Action::MenuNewSend);
+    s.focused = true;
+    assert!(s.animating(), "the hole turns while the box is in use");
+    s.focused = false;
+    assert!(!s.animating(), "left open behind other windows, it stops drawing");
+    s.act(trayui::ui::Action::AddFiles(vec!["C:/a.png".into()]));
+    assert!(s.animating(), "a file still falling keeps it moving");
+}

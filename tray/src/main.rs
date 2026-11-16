@@ -10,7 +10,7 @@ use trayui::ui::Action;
 fn main() {
     let spec = AppSpec { poll: Some(poll), on_key: Some(on_key), min_size: Some((W, H)), ..AppSpec::new("Handoff", (W, H), State::new, views::view) };
     // clicking elsewhere closes a menu or panel (`Action::Blur`)
-    let app = App::new(spec).keep_running().on_focus(|s, focused, _| if !focused { s.act(Action::Blur) });
+    let app = App::new(spec).keep_running().on_focus(|s, focused, _| { s.focused = focused; if !focused { s.act(Action::Blur) } });
     let handle = app.handle();
     let zone_app = App::new(AppSpec::new("Handoff drop", (ZONE, ZONE), DropZone::default, drop_view)).keep_running();
     let zone = zone_app.handle();

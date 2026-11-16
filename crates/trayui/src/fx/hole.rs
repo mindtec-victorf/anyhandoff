@@ -26,6 +26,8 @@ impl Hole {
     /// Files dragged over the box: the spiral speeds up (2.2×).
     pub fn set_over(&mut self, over: bool) { self.over = over }
     pub fn falling(&self) -> usize { self.thrown.len() }
+    /// Something is happening: a drag over it, a file falling, or the spin still slowing down.
+    pub fn busy(&self) -> bool { self.over || !self.thrown.is_empty() || self.boost > 1.01 }
 
     pub fn step(&mut self, dt: f32) {
         self.boost = (if self.over { 2.2 } else { 1.0f32 }).max(1.0 + (self.boost - 1.0) * 0.3f32.powf(dt));
