@@ -194,8 +194,25 @@ impl Ui {
             Action::MenuSettings => { if !self.busy_with_request() { self.screen = Screen::Settings; } vec![] }
             Action::SetDnd(on) => { self.dnd = on; vec![LocalReq::SetDnd { on }] }
             Action::MenuSignOut => { self.email = None; self.pill("Você saiu", now); vec![LocalReq::Logout] }
+            Action::MenuNewSend => { if !self.busy_with_request() { self.screen = Screen::Compose { files: vec![], note: String::new(), to: String::new(), error: None }; } vec![] }
+            Action::AddFiles(paths) => {
+                if let Screen::Compose { files, error, .. } = &mut self.screen { for p in paths { if !files.contains(&p) { files.push(p) } } *error = None; }
+                vec![]
+            }
+            Action::Note(n) => { if let Screen::Compose { note, .. } = &mut self.screen { *note = n; } vec![] }
+            Action::To(t) => { if let Screen::Compose { to, .. } = &mut self.screen { *to = t; } vec![] }
+            Action::ToggleFav(e) => { self.contacts.toggle_fav(&e); vec![] }
+            Action::Send => {
+                let Screen::Compose { files, note, to, error } = &mut self.screen else { return vec![] };
+                if !valid_email(to) { *error = Some("Digite um e-mail válido".into()); return vec![]; }
+                if files.is_empty() && note.trim().is_empty() { *error = Some("Arraste arquivos ou escreva".into()); return vec![]; }
+                let to = to.trim().to_lowercase();
+                let req = LocalReq::SendLoose { to: to.clone(), message: note.clone(), files: files.clone() };
+                self.contacts.used(&to);
+                self.pill(format!("Enviado para {}", to.split('@').next().unwrap_or(&to)), now);
+                vec![req]
+            }
             Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
-            _ => vec![],
         }
     }
 
@@ -397,5 +414,32 @@ mod tests {
         assert_eq!(u.act(Action::SetDnd(true), 1.1), vec![LocalReq::SetDnd { on: true }]);
         assert_eq!(u.act(Action::MenuSignOut, 1.2), vec![LocalReq::Logout]);
         assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Você saiu"));
+    }
+
+    #[test]
+    fn compose_validates_before_sending() {
+        let mut u = online();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::To("x".into()), 1.1);
+        u.act(Action::Note("oi".into()), 1.2);
+        assert_eq!(u.act(Action::Send, 1.3), vec![]);
+        assert!(matches!(&u.screen, Screen::Compose { error: Some(e), .. } if e == "Digite um e-mail válido"));
+        u.act(Action::To("c@m.com".into()), 1.4);
+        u.act(Action::Note("".into()), 1.5);
+        assert_eq!(u.act(Action::Send, 1.6), vec![]);
+        assert!(matches!(&u.screen, Screen::Compose { error: Some(e), .. } if e == "Arraste arquivos ou escreva"));
+    }
+
+    #[test]
+    fn compose_sends_and_remembers_the_contact() {
+        let mut u = online();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::AddFiles(vec!["C:/a.png".into()]), 1.1);
+        u.act(Action::AddFiles(vec!["C:/a.png".into(), "C:/b.md".into()]), 1.2);
+        u.act(Action::Note("veja".into()), 1.3);
+        u.act(Action::To("bob@m.com".into()), 1.4);
+        assert_eq!(u.act(Action::Send, 1.5), vec![LocalReq::SendLoose { to: "bob@m.com".into(), message: "veja".into(), files: vec!["C:/a.png".into(), "C:/b.md".into()] }]);
+        assert_eq!(u.contacts.recent[0], "bob@m.com");
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Enviado para bob"));
     }
 }
