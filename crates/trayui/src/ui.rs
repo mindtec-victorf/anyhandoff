@@ -76,6 +76,12 @@ pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.ap
 /// A tray click this soon after a blur is the same gesture that blurred the box.
 const BLUR_CLICK_SECS: f64 = 0.35;
 
+/// How long ago, as the mailbox shows it: "agora", "5 min", "2 h", "ontem", "3 dias".
+pub fn ago(at_ms: u64, now_ms: u64) -> String {
+    let m = now_ms.saturating_sub(at_ms) / 60_000;
+    match m { 0 => "agora".into(), 1..=59 => format!("{m} min"), 60..=1439 => format!("{} h", m / 60), 1440..=2879 => "ontem".into(), _ => format!("{} dias", m / 1440) }
+}
+
 /// The five colours, as the prototype offers them.
 pub const HUES: [(f32, &str); 5] = [(211.0, "Azul"), (145.0, "Verde"), (265.0, "Roxo"), (28.0, "Laranja"), (330.0, "Rosa")];
 
@@ -790,5 +796,15 @@ mod tests {
         u.act(Action::MenuSettings, 1.0);
         u.act(Action::Copied("Convite copiado".into()), 1.1);
         assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Convite copiado"));
+    }
+
+    #[test]
+    fn mailbox_times_read_like_people_talk() {
+        let now = 10 * 86_400_000;
+        assert_eq!(ago(now - 20_000, now), "agora");
+        assert_eq!(ago(now - 5 * 60_000, now), "5 min");
+        assert_eq!(ago(now - 2 * 3_600_000, now), "2 h");
+        assert_eq!(ago(now - 30 * 3_600_000, now), "ontem");
+        assert_eq!(ago(now - 3 * 86_400_000, now), "3 dias");
     }
 }

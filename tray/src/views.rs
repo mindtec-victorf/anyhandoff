@@ -122,36 +122,69 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
         .child(list))
 }
 
+/// A person's little orb, the prototype's `.mo`: their steady colour on black.
+fn orb(email: &str) -> El {
+    let [r, g, b] = trayui::fx::hsl(trayui::contacts::hue_of(email), 1.0, 0.5);
+    el().size(28.0, 28.0).radius(14.0).fill(c(&format!("#{r:02x}{g:02x}{b:02x}")).alpha(0.55)).border(0.5, Color::WHITE.alpha(0.2))
+}
+
+/// The prototype's panel: a segmented control (Conexões n/3 | Caixa postal with a red count),
+/// then the connections with their link button, or the mailbox with its bin.
 fn panel(s: &State, tab: Tab) -> El {
-    let tab_btn = |key: &str, label: String, on: bool, t: Tab| el().key(key).h(28.0).px(10.0).radius(8.0).grow(1.0).center()
-        .fill(if on { c("#636366") } else { Color::TRANSPARENT }).child(text(label).font(type_::LABEL).color(Color::WHITE))
-        .on_press(move |s: &mut State| s.act(Action::Tab(t)));
-    let mut body = col().gap(4.0);
+    use trayui::contacts::display_name;
+    let seg = |key: &str, label: El, on: bool, t: Tab| row().key(key).h(28.0).px(10.0).radius(8.0).grow(1.0).center().gap(6.0)
+        .fill(if on { c("#636366") } else { Color::TRANSPARENT }).child(label).on_press(move |s: &mut State| s.act(Action::Tab(t)));
+    let conns_label = row().gap(4.0).center_y().child(text("Conexões").font(type_::LABEL).color(Color::WHITE))
+        .child(text(format!("{}/3", s.ui.conns.len())).font(type_::LABEL).color(c("#EBEBF5").alpha(0.55)));
+    let mut mail_label = row().gap(6.0).center_y().child(text("Caixa postal").font(type_::LABEL).color(Color::WHITE));
+    if s.ui.mailbox_count > 0 {
+        mail_label = mail_label.child(el().h(16.0).px(5.0).radius(8.0).fill(c("#FF453A")).center()
+            .child(text(s.ui.mailbox_count.to_string()).font(type_::LABEL).color(Color::WHITE)));
+    }
+    let mut body = col().gap(2.0);
     match tab {
         Tab::Conns => {
             if s.ui.conns.is_empty() { body = body.child(small("Nenhuma conexão. Peça à sua IA para parear com alguém.")); }
             for cv in &s.ui.conns {
-                let id = cv.id.clone();
-                body = body.child(row().key(&format!("conn-{}", cv.id)).gap(8.0).center_y()
-                    .child(col().grow(1.0).shrink().child(line(cv.peer.clone(), type_::BODY, Color::WHITE)).child(line(format!("{} ↔ {}", cv.my_chat, cv.peer_chat), type_::LABEL, grey())))
-                    .child(button(&format!("end-{}", cv.id), "Encerrar", false).on_press(move |s: &mut State| s.act(Action::EndConn(id.clone())))));
+                let (id, hid) = (cv.id.clone(), cv.id.clone());
+                let breaking = s.hover_link.as_deref() == Some(cv.id.as_str());
+                let link = el().key(&format!("link-{}", cv.id)).size(30.0, 30.0).radius(15.0).center()
+                    .fill(if breaking { c("#FF453A").alpha(0.15) } else { c("#30D158").alpha(0.13) })
+                    .child(rune::icon(if breaking { &crate::icons::LINK_BROKEN } else { &crate::icons::LINK }, 16.0).color(if breaking { c("#FF453A") } else { c("#30D158") }))
+                    .on_hover_change(move |s: &mut State, inside, _| s.hover_link = inside.then(|| hid.clone()))
+                    .on_press(move |s: &mut State| s.act(Action::EndConn(id.clone())));
+                body = body.child(row().key(&format!("conn-{}", cv.id)).h(48.0).px(6.0).gap(10.0).center_y()
+                    .child(orb(&cv.peer))
+                    .child(col().grow(1.0).shrink().child(line(display_name(&cv.peer).to_string(), type_::BODY, Color::WHITE))
+                        .child(line(format!("{} ↔ {}", cv.my_chat, cv.peer_chat), type_::LABEL, c("#EBEBF5").alpha(0.36))))
+                    .child(link));
             }
+            // three slots: lit for each connection in use
+            body = body.child(row().gap(5.0).center().pt(6.0).children((0..3).map(|i| el().size(5.0, 5.0).radius(2.5)
+                .fill(if i < s.ui.conns.len() { Color::WHITE.alpha(0.8) } else { Color::WHITE.alpha(0.2) }))));
         }
         Tab::Mail => {
-            if s.ui.mailbox.is_empty() { body = body.child(small("Caixa postal vazia.")); }
+            if s.ui.mailbox.is_empty() { body = body.child(small("Caixa postal vazia. O que chegar enquanto você estiver ausente ou em não perturbe fica aqui.")); }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
             for m in &s.ui.mailbox {
                 let (open, discard) = (m.pkg.clone(), m.pkg.clone());
-                body = body.child(row().key(&format!("mail-{}", m.pkg)).gap(8.0).center_y()
-                    .child(col().grow(1.0).shrink().child(line(m.from.clone(), type_::BODY, Color::WHITE)).child(line(m.summary.clone(), type_::LABEL, grey())))
-                    .child(button(&format!("open-{}", m.pkg), "Abrir", true).on_press(move |s: &mut State| s.act(Action::OpenMail(open.clone()))))
-                    .child(button(&format!("discard-{}", m.pkg), "Descartar", false).on_press(move |s: &mut State| s.act(Action::DiscardMail(discard.clone())))));
+                let what = if m.kind == proto::msg::Kind::Pairing { format!("Pedido de pareamento · {}", m.summary) } else { m.summary.clone() };
+                body = body.child(row().key(&format!("mail-{}", m.pkg)).h(48.0).px(6.0).gap(10.0).center_y()
+                    .on_press(move |s: &mut State| s.act(Action::OpenMail(open.clone())))
+                    .child(orb(&m.from))
+                    .child(col().grow(1.0).shrink().child(line(display_name(&m.from).to_string(), type_::BODY, Color::WHITE))
+                        .child(line(what, type_::LABEL, c("#EBEBF5").alpha(0.36))))
+                    .child(text(trayui::ui::ago(m.at_ms, now)).font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)))
+                    .child(el().key(&format!("discard-{}", m.pkg)).size(28.0, 28.0).radius(14.0).center()
+                        .child(rune::icon(&crate::icons::TRASH, 15.0).color(c("#EBEBF5").alpha(0.45)))
+                        .on_press(move |s: &mut State| s.act(Action::DiscardMail(discard.clone())))));
             }
         }
     }
     boxed(s, col().gap(10.0)
         .child(row().gap(4.0).padding(2.0).radius(9.0).fill(Color::WHITE.alpha(0.12))
-            .child(tab_btn("tab-conns", format!("Conexões {}/3", s.ui.conns.len()), tab == Tab::Conns, Tab::Conns))
-            .child(tab_btn("tab-mail", format!("Caixa postal {}", s.ui.mailbox_count), tab == Tab::Mail, Tab::Mail)))
+            .child(seg("tab-conns", conns_label, tab == Tab::Conns, Tab::Conns))
+            .child(seg("tab-mail", mail_label, tab == Tab::Mail, Tab::Mail)))
         .child(body))
 }
 
@@ -269,21 +302,23 @@ fn settings(s: &State) -> El {
 
 /// The right-click menu: one row per item, as the prototype's.
 fn menu(s: &State) -> El {
-    let item = |key: &str, label: &str, color: Color, a: Action| row().key(key).h(32.0).px(10.0).radius(8.0).center_y()
+    let item = |key: &str, ic: &'static rune::Icon, label: &str, color: Color, a: Action| row().key(key).h(32.0).px(10.0).gap(10.0).radius(8.0).center_y()
+        .child(rune::icon(ic, 16.0).color(if color == Color::WHITE { c("#EBEBF5").alpha(0.7) } else { color }))
         .child(text(label.to_string()).font(type_::BODY).color(color))
         .on_press(move |s: &mut State| s.act(a.clone()));
     let items = match &s.ui.email {
         Some(email) => col().gap(2.0)
             .child(line(email.clone(), type_::LABEL, c("#EBEBF5").alpha(0.45)).px(10.0).py(6.0))
-            .child(item("menu-send", "Novo envio", Color::WHITE, Action::MenuNewSend))
-            .child(item("menu-contacts", "Contatos", Color::WHITE, Action::MenuContacts))
-            .child(item("menu-settings", "Configurações", Color::WHITE, Action::MenuSettings))
-            .child(row().key("menu-prompt").h(32.0).px(10.0).radius(8.0).center_y()
+            .child(item("menu-send", &crate::icons::SEND, "Novo envio", Color::WHITE, Action::MenuNewSend))
+            .child(item("menu-contacts", &crate::icons::PEOPLE, "Contatos", Color::WHITE, Action::MenuContacts))
+            .child(item("menu-settings", &crate::icons::GEAR, "Configurações", Color::WHITE, Action::MenuSettings))
+            .child(row().key("menu-prompt").h(32.0).px(10.0).gap(10.0).radius(8.0).center_y()
+                .child(rune::icon(&crate::icons::COPY, 16.0).color(c("#EBEBF5").alpha(0.7)))
                 .child(text("Copiar instruções para a IA").font(type_::BODY).color(Color::WHITE))
                 .on_press_tx({ let p = local::prompt::ai_prompt(email, &crate::cli_path()); move |s: &mut State, tx| { tx.copy(p.clone()); s.act(Action::Copied("Instruções copiadas".into())) } }))
             .child(el().w_full().px(10.0).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.12))))
-            .child(item("menu-out", "Sair", red(), Action::MenuSignOut)),
-        None => col().child(item("menu-in", "Entrar", Color::WHITE, Action::MenuSignIn)),
+            .child(item("menu-out", &crate::icons::OUT, "Sair", red(), Action::MenuSignOut)),
+        None => col().child(item("menu-in", &crate::icons::OUT, "Entrar", Color::WHITE, Action::MenuSignIn)),
     };
     boxed(s, items)
 }
@@ -292,7 +327,7 @@ fn menu(s: &State) -> El {
 /// address and a star. Picking a row sends the draft (from "Escolher contato") or starts a send.
 fn contacts(s: &State, query: &str, sel: usize, sending: bool) -> El {
     let search = row().gap(8.0).center_y().px(10.0).pb(12.0)
-        .child(text("⌕").font(type_::BODY).color(grey()))
+        .child(rune::icon(&crate::icons::SEARCH, 15.0).color(c("#EBEBF5").alpha(0.45)))
         .child(text_input(&s.who, type_::BODY).key("who").single_line().grow(1.0).color(Color::WHITE)
             .placeholder(if sending { "Para: nome ou e-mail" } else { "Buscar contato" }, grey())
             .on_edit(|s: &mut State| &mut s.who)
@@ -315,7 +350,8 @@ fn contacts(s: &State, query: &str, sel: usize, sending: bool) -> El {
                 .child(col().grow(1.0).shrink().child(line(name, type_::BODY, Color::WHITE)).child(line(sub, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                 .on_press(move |s: &mut State| s.act(Action::ContactPick(idx)));
             if !r.invite {
-                li = li.child(text(if r.fav { "★" } else { "☆" }).key(&format!("star-{idx}")).color(if r.fav { c("#FFD60A") } else { c("#EBEBF5").alpha(0.28) })
+                li = li.child(el().key(&format!("star-{idx}")).size(28.0, 28.0).radius(14.0).center()
+                    .child(rune::icon(if r.fav { &crate::icons::STAR_ON } else { &crate::icons::STAR }, 15.0).color(if r.fav { c("#FFD60A") } else { c("#EBEBF5").alpha(0.28) }))
                     .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone()))));
             }
             list = list.child(li);

@@ -1,5 +1,6 @@
 //! handoff-tray as a library: the Rune state, the views and the daemon link (main.rs only starts it).
 pub mod host;
+pub mod icons;
 pub mod link;
 pub mod views;
 
@@ -53,6 +54,8 @@ pub struct State {
     /// The login codes the hosted relay wrote recently (e-mail, code), and when they were read.
     pub codes: Vec<(String, String)>,
     codes_read: f64,
+    /// The connection whose link button the pointer is over (it turns red and breaks).
+    pub hover_link: Option<String>,
     settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
@@ -164,7 +167,7 @@ impl State {
         ui.hue = settings.hue;
         // hosting resumes from the start: no early save may record it as off
         if settings.host_relay { ui.host = trayui::ui::HostState::Starting }
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, hover_link: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
