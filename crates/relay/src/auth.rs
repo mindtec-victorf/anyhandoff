@@ -40,7 +40,14 @@ impl Mailer for CodesFile {
         use std::io::Write;
         eprintln!("code for {email}: {code}");
         let _one_at_a_time = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        // codes live 10 minutes: past 64 KB the old lines are only clutter, start over
+        let full = std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 64 * 1024);
+        let mut open = std::fs::OpenOptions::new();
+        open.create(true).append(!full).write(true).truncate(full);
+        // owner-only on Unix; on Windows the file sits in the user's own %APPDATA%
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; open.mode(0o600); }
+        let mut f = open.open(&self.path)?;
         writeln!(f, "{} {email} {code}", (self.clock)())?;
         Ok(())
     }
@@ -197,5 +204,24 @@ mod codes_file_tests {
         m.send_code("a@m.com", "111111").unwrap();
         m.send_code("b@m.com", "222222").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "1234 a@m.com 111111\n1234 b@m.com 222222\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_the_codes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codes.log");
+        CodesFile::new(path.clone(), Arc::new(|| 1)).send_code("a@m.com", "111111").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn an_old_codes_file_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codes.log");
+        std::fs::write(&path, "x".repeat(70 * 1024)).unwrap();
+        CodesFile::new(path.clone(), Arc::new(|| 5)).send_code("a@m.com", "111111").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "5 a@m.com 111111\n");
     }
 }

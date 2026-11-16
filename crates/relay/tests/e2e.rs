@@ -42,9 +42,10 @@ async fn login(base: &str, mail: &Capture, email: &str, keys: &KeyPair) -> clien
     client::connect_with(base, &token, keys, Status::Available, T.heartbeat_ms).await.unwrap()
 }
 
-/// Next message that `pick` accepts, skipping the rest; fails after 2 s.
+/// Next message that `pick` accepts, skipping the rest; fails after 10 s (a 17 MiB package in a
+/// debug build on a busy machine takes more than 2).
 async fn wait<R>(s: &mut client::Session, mut pick: impl FnMut(&ServerMsg) -> Option<R>) -> R {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop { let m = s.rx.recv().await.expect("session closed"); if let Some(r) = pick(&m) { return r; } }
     }).await.expect("timed out")
 }
