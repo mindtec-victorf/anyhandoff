@@ -72,7 +72,7 @@ fn text_fields_start_empty_each_time() {
     s.ui.on_event(LocalEvent::Incoming { pkg: "p2".into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind: Kind::Loose, summary: "Oi".into(), files: 0, from_mailbox: false }, 0.0);
     s.act(Action::Accept);
     s.query = rune::TextEdit::new("zzz");
-    s.ui.on_event(LocalEvent::Chats { chats: vec![LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false }] }, 0.0);
+    s.ui.on_event(LocalEvent::Chats { chats: vec![LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false, app: false }] }, 0.0);
     s.act(Action::Pick(0));
     s.act(Action::Accept);
     assert_eq!(s.query.text, "");
