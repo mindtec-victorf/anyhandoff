@@ -11,5 +11,7 @@ if (Test-Path "$Destino\.git") { git -c safe.directory=* -C $Destino pull --ff-o
 Set-Location $Destino
 cargo +stable build --release -p relay -p daemon -p cli -p mcp
 New-Item -ItemType Directory -Force dist | Out-Null
+cargo +stable build --release --manifest-path tray\Cargo.toml
 "relay","handoffd","handoff","handoff-mcp" | ForEach-Object { Copy-Item "target\release\$_.exe" dist\ -Force }
-Write-Host "Pronto: $Destino\dist (relay.exe é seu; handoffd.exe, handoff.exe e handoff-mcp.exe vão para o seu amigo)"
+Copy-Item tray\target\release\handoff-tray.exe dist\ -Force
+Write-Host "Pronto: $Destino\dist (relay.exe e handoff-tray.exe são seus; handoffd.exe, handoff.exe, handoff-mcp.exe e handoff-tray.exe vão para o seu amigo)"
