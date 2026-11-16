@@ -5,7 +5,7 @@ use proto::msg::Kind;
 use rune::{Env, Runtime};
 use tokio::sync::mpsc;
 
-fn runtime(state: State) -> Runtime<State> { Runtime::new(state, views::view, (300.0, 360.0), Env { system_dark: true, scale: 2.0 }) }
+fn runtime(state: State) -> Runtime<State> { Runtime::new(state, views::view, (handoff_tray::W, handoff_tray::H), Env { system_dark: true, scale: 2.0 }) }
 
 fn signed_in() -> (State, mpsc::UnboundedReceiver<LocalReq>) {
     let mut s = State::new();
