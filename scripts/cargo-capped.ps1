@@ -28,6 +28,10 @@ $job = [JobCap]::Make([long]$MaxMB * 1MB)
 # before this script puts the process in the job, and so escape the cap
 $cargoExe = (& rustup which cargo --toolchain stable).Trim()
 if (-not (Test-Path $cargoExe)) { throw "cargo do toolchain stable não encontrado" }
+# as rustup's proxy would: the toolchain's own rustc first on PATH, so cargo sees the same
+# compiler as always and reuses what it already built (Rune takes 3.5 GB to rebuild)
+$env:RUSTUP_TOOLCHAIN = "stable"
+$env:Path = (Split-Path $cargoExe) + ";" + $env:Path
 $psi = New-Object System.Diagnostics.ProcessStartInfo $cargoExe, ($CargoArgs -join " ")
 $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
 $psi.WorkingDirectory = (Get-Location).Path
