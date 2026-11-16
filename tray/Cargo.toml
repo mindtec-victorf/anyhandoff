@@ -1,4 +1,6 @@
 [workspace]
+# the patched Rune keeps its own workspace
+exclude = ["vendor"]
 
 [package]
 name = "handoff-tray"
@@ -19,6 +21,14 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 futures-util = "0.3"
 tokio-tungstenite = "0.26"
+
+# the drag watch reads the mouse button and cursor; same version and features Rune already builds
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+
+# Rune with Handoff's tray patch (set_icon, secondary click, icon rect): scripts/rune-fork.ps1 makes vendor/rune
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = "vendor/rune/crates/rune" }
 
 # Rune's own patches, from the same commit: an app that builds Rune must patch these too
 [patch.crates-io]

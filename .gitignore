@@ -3,6 +3,7 @@
 # local spikes hold screenshots of a real desktop and a vendored clone; never commit them
 /spike
 /rune-spike
+tray/vendor/
 
 # internal design notes and spikes
 docs/superpowers/

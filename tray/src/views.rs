@@ -1,11 +1,13 @@
-//! One view per screen. Black box, simple shapes; the prototype's full look is plan 4.
+//! One view per screen, in the prototype's look: one black box anchored at the window's bottom
+//! right, sized and rounded per screen, moving on the prototype's spring.
 use std::f32::consts::{PI, TAU};
 
 use rune::tok::type_;
-use rune::{Color, Cx, El, Shape, canvas, col, el, row, text, text_input};
-use trayui::ui::{Action, LoginStep, Request, Screen, Tab, chat_label, empty_hint};
+use rune::{Align, Color, Cx, El, Shape, canvas, col, el, row, text, text_input};
+use trayui::motion::{box_radius, box_size};
+use trayui::ui::{Action, HUES, LoginStep, Request, Screen, Tab, chat_label, empty_hint};
 
-use crate::State;
+use crate::{SPRING, State};
 
 pub fn c(h: &str) -> Color { rune::color::hex(h).unwrap_or(Color::WHITE) }
 fn blue() -> Color { c("#0A84FF") }
@@ -13,14 +15,26 @@ fn green() -> Color { c("#30D158") }
 fn grey() -> Color { c("#EBEBF5").alpha(0.55) }
 fn red() -> Color { c("#FF6961") }
 
-/// The black box every screen sits in.
-pub fn boxed(child: El) -> El {
-    el().w_full().h_full().padding(6.0).child(
-        col().key("box").w_full().h_full().radius(36.0).fill(Color::BLACK).border(1.0, Color::WHITE.alpha(0.08)).padding(20.0).gap(10.0).child(child))
+/// The black box every screen sits in: pure black, no border, the screen's size and corners.
+pub fn boxed(s: &State, child: El) -> El {
+    let screen = &s.ui.screen;
+    let (w, h) = box_size(screen, matches!(screen, Screen::Incoming { hover: true, .. }));
+    let pad = match screen { Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, _ => 20.0 };
+    // the menu is the prototype's dark grey sheet; every other box is pure black
+    let fill = if matches!(screen, Screen::Menu) { c("#242426").alpha(0.94) } else { Color::BLACK };
+    let mut b = col().key("box").w(w).radius(box_radius(screen)).fill(fill).padding(pad).gap(10.0).child(child);
+    if let Some(h) = h { b = b.h(h) }
+    if matches!(screen, Screen::Incoming { .. }) { b = b.on_hover_change(|s: &mut State, inside, _| s.act(Action::Hover(inside))) }
+    col().w_full().h_full().padding(6.0).justify_end().items_center().motion(SPRING).child(b)
 }
 
-fn title(t: impl Into<String>) -> El { text(t.into()).font(type_::TITLE).color(Color::WHITE) }
-fn small(t: impl Into<String>) -> El { text(t.into()).font(type_::LABEL).color(grey()) }
+// Layout rule: running text wraps; names, emails and paths take one line cut with "…" (`line`).
+fn title(t: impl Into<String>) -> El { text(t.into()).font(type_::TITLE).color(Color::WHITE).wrap() }
+fn small(t: impl Into<String>) -> El { text(t.into()).font(type_::LABEL).color(grey()).wrap() }
+fn line(t: impl Into<String>, font: rune::TextStyle, color: Color) -> El { text(t.into()).font(font).color(color).truncate().shrink() }
+
+/// A text field's well, as the prototype's: a faint rounded fill around the input.
+fn field(input: El) -> El { el().w_full().radius(14.0).fill(Color::WHITE.alpha(0.06)).px(12.0).py(10.0).child(input) }
 
 fn button(key: &str, label: &str, primary: bool) -> El {
     el().key(key).h(36.0).px(16.0).radius(18.0).fill(if primary { blue() } else { Color::WHITE.alpha(0.1) }).center()
@@ -46,12 +60,11 @@ fn clock(f: f32) -> El {
 pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
     match &s.ui.screen {
         Screen::Hidden => el(),
-        Screen::Disconnected => boxed(col().gap(6.0).center().h_full()
+        Screen::Disconnected => boxed(s, col().gap(6.0).center().h_full()
             .child(text("Handoff desconectado").key("disconnected").font(type_::TITLE).color(Color::WHITE))
             .child(small("Tentando de novo a cada 2 s…"))),
-        Screen::Pill { text: t, .. } => el().w_full().h_full().padding(6.0).child(
-            row().key("pill").w_full().h(44.0).radius(22.0).fill(Color::BLACK).center().gap(8.0)
-                .child(text("✓").color(green())).child(text(t.clone()).font(type_::BODY).color(Color::WHITE))),
+        Screen::Pill { text: t, .. } => boxed(s, row().key("pill").w_full().h_full().center().gap(8.0)
+            .child(text("✓").color(green())).child(text(t.clone()).font(type_::LABEL).color(Color::WHITE))),
         Screen::Incoming { req, deadline, .. } => incoming(s, req, *deadline),
         Screen::PickChat { deadline, chats, .. } => pick(s, chats, *deadline),
         Screen::Panel { tab } => panel(s, *tab),
@@ -59,6 +72,12 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Login { step, error, .. } => login(s, *step, error.as_deref()),
         Screen::Compose { files, error, .. } => compose(s, files, error.as_deref()),
         Screen::Settings => settings(s),
+        Screen::Menu => menu(s),
+        Screen::Contacts { query } => contacts(s, query),
+        Screen::PinHint => boxed(s, col().gap(10.0)
+            .child(title("Deixe a bolinha à vista"))
+            .child(small("O Windows esconde ícones novos na setinha ^ da barra. Arraste a bolinha de lá para a barra: assim você vê quando alguém quer se conectar."))
+            .child(button("pin-ok", "Entendi", true).on_press(|s: &mut State| s.act(Action::Close)))),
     }
 }
 
@@ -66,12 +85,17 @@ fn local_part(email: &str) -> &str { email.split('@').next().unwrap_or(email) }
 
 fn incoming(s: &State, req: &Request, deadline: Option<f64>) -> El {
     let f = deadline.map_or(1.0, |d| clock_fraction(s.t, d));
-    boxed(col().gap(10.0).h_full()
-        .child(title(format!("{} quer se conectar", local_part(&req.from))))
-        .child(text(req.summary.clone()).font(type_::BODY).color(Color::WHITE.alpha(0.85)))
-        .child(small(format!("{} · {} arquivo(s){}", req.from_chat, req.files, if req.from_mailbox { " · da caixa postal" } else { "" })))
-        .child(el().grow(1.0))
-        .child(row().gap(8.0)
+    let hover = matches!(s.ui.screen, Screen::Incoming { hover: true, .. });
+    let files = match req.files { 0 => String::new(), 1 => " · 1 arquivo".into(), n => format!(" · {n} arquivos") };
+    let mut b = col().items_center().h_full()
+        .child(el().key("orb").size(120.0, 120.0).pixels(&s.fx.orb_px))
+        .child(title(format!("{} quer se conectar", local_part(&req.from))).align(Align::Center).max_lines(2).mt(14.0))
+        .child(text(req.summary.clone()).font(type_::BODY).color(grey()).wrap().align(Align::Center).max_lines(2).mt(6.0))
+        .child(line(format!("{}{}{}", req.from_chat, files, if req.from_mailbox { " · da caixa postal" } else { "" }), type_::LABEL, c("#EBEBF5").alpha(0.34)).mt(12.0));
+    // as in the prototype, the buttons show while the pointer is over the box
+    if !hover { return boxed(s, b) }
+    b = b.child(el().grow(1.0));
+    boxed(s, b.child(row().gap(8.0).w_full()
             .child(button("ignore", "Ignorar", false).on_press(|s: &mut State| s.act(Action::Ignore)))
             .child(row().key("accept").h(36.0).px(16.0).radius(18.0).fill(blue()).center().gap(8.0).grow(1.0)
                 .child(clock(f)).child(text("Aceitar").font(type_::BODY).color(Color::WHITE))
@@ -86,11 +110,11 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
     }
     for (i, chat) in chats.iter().enumerate().filter(|(_, c)| c.name.to_lowercase().contains(&q)) {
         list = list.child(row().key(&format!("chat-{i}")).h(36.0).px(10.0).radius(10.0).fill(Color::WHITE.alpha(0.06)).center_y()
-            .child(text(chat_label(chat)).font(type_::BODY).color(if chat.busy { grey() } else { Color::WHITE }))
+            .child(line(chat_label(chat), type_::BODY, if chat.busy { grey() } else { Color::WHITE }))
             .on_press(move |s: &mut State| s.act(Action::Pick(i))));
     }
     let f = deadline.map_or(1.0, |d| clock_fraction(s.t, d));
-    boxed(col().gap(10.0)
+    boxed(s, col().gap(10.0)
         .child(row().gap(8.0).center_y().child(clock(f)).child(title("Entregar em qual chat?")))
         .child(text_input(&s.query, type_::BODY).key("query").single_line().color(Color::WHITE).placeholder("Buscar chat", grey())
             .on_edit(|s: &mut State| &mut s.query)
@@ -109,7 +133,7 @@ fn panel(s: &State, tab: Tab) -> El {
             for cv in &s.ui.conns {
                 let id = cv.id.clone();
                 body = body.child(row().key(&format!("conn-{}", cv.id)).gap(8.0).center_y()
-                    .child(col().grow(1.0).child(text(cv.peer.clone()).font(type_::BODY).color(Color::WHITE)).child(small(format!("{} ↔ {}", cv.my_chat, cv.peer_chat))))
+                    .child(col().grow(1.0).shrink().child(line(cv.peer.clone(), type_::BODY, Color::WHITE)).child(line(format!("{} ↔ {}", cv.my_chat, cv.peer_chat), type_::LABEL, grey())))
                     .child(button(&format!("end-{}", cv.id), "Encerrar", false).on_press(move |s: &mut State| s.act(Action::EndConn(id.clone())))));
             }
         }
@@ -118,51 +142,31 @@ fn panel(s: &State, tab: Tab) -> El {
             for m in &s.ui.mailbox {
                 let (open, discard) = (m.pkg.clone(), m.pkg.clone());
                 body = body.child(row().key(&format!("mail-{}", m.pkg)).gap(8.0).center_y()
-                    .child(col().grow(1.0).child(text(m.from.clone()).font(type_::BODY).color(Color::WHITE)).child(small(m.summary.clone())))
+                    .child(col().grow(1.0).shrink().child(line(m.from.clone(), type_::BODY, Color::WHITE)).child(line(m.summary.clone(), type_::LABEL, grey())))
                     .child(button(&format!("open-{}", m.pkg), "Abrir", true).on_press(move |s: &mut State| s.act(Action::OpenMail(open.clone()))))
                     .child(button(&format!("discard-{}", m.pkg), "Descartar", false).on_press(move |s: &mut State| s.act(Action::DiscardMail(discard.clone())))));
             }
         }
     }
-    boxed(col().gap(10.0)
+    boxed(s, col().gap(10.0)
         .child(row().gap(4.0).padding(2.0).radius(9.0).fill(Color::WHITE.alpha(0.12))
             .child(tab_btn("tab-conns", format!("Conexões {}/3", s.ui.conns.len()), tab == Tab::Conns, Tab::Conns))
             .child(tab_btn("tab-mail", format!("Caixa postal {}", s.ui.mailbox_count), tab == Tab::Mail, Tab::Mail)))
         .child(body))
 }
 
-/// The pairing threads from the Rune spike, blue while calling, green once paired.
-fn threads(t: f64, joined: f32, paired: bool) -> Shape {
-    let (w, h) = (232.0f32, 90.0f32);
-    let (x0, x1, cy) = (16.0, w - 16.0, h / 2.0);
-    let col = if paired { green() } else { blue() };
-    let ph = t as f32 * if paired { 4.0 } else { 1.0 };
-    let mut shape = Shape::new().view_box(w, h);
-    for k in 0..7 {
-        let kf = k as f32;
-        let reach = joined * (1.0 - (1.0 - joined) * 0.3 * (0.5 + 0.5 * (ph * (0.8 + kf * 0.21) + kf * 2.3).sin()));
-        let xe = x0 + (x1 - x0) * reach.max(0.15);
-        let pts: Vec<[f32; 2]> = (0..=40).map(|j| {
-            let u = j as f32 / 40.0;
-            let env = if joined >= 1.0 { (PI * u).sin() } else { (PI * u / 2.0).sin() };
-            [x0 + (xe - x0) * u, cy + 14.0 * env * (u * PI * 3.0 - ph * 2.2 + kf * TAU / 7.0).sin()]
-        }).collect();
-        shape = shape.stroke(pts, 1.4, col.alpha(0.6));
-    }
-    shape
-}
-
 fn calling(s: &State, peer: &str, state: &proto::msg::PairState) -> El {
     use proto::msg::PairState::*;
-    let (head, line, joined) = match state {
+    let (head, status, joined) = match state {
         Calling => (format!("Chamando {}…", local_part(peer)), "Entregue · na tela".to_string(), 0.5),
         Delivered => (format!("Chamando {}…", local_part(peer)), "✓ entregue · na tela".to_string(), 0.6),
         OnScreen { remaining_ms } => (format!("{} está vendo", local_part(peer)), format!("{} s para aceitar", remaining_ms / 1000), 1.0),
         _ => (local_part(peer).to_string(), String::new(), 1.0),
     };
-    boxed(col().gap(10.0).center()
-        .child(canvas(threads(s.t, joined, false)).key("threads").size(232.0, 90.0))
-        .child(title(head)).child(small(peer.to_string())).child(small(line)))
+    let _ = joined;
+    boxed(s, col().items_center()
+        .child(el().key("threads").size(232.0, 120.0).pixels(&s.fx.threads_px))
+        .child(title(head).align(Align::Center).max_lines(1).mt(14.0)).child(line(peer.to_string(), type_::LABEL, grey()).mt(6.0)).child(small(status).mt(6.0)))
 }
 
 fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
@@ -178,41 +182,87 @@ fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
             .child(button("login-next", "Entrar", true).on_press(|s: &mut State| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) })),
     };
     if let Some(e) = error { b = b.child(text(e.to_string()).key("login-error").font(type_::LABEL).color(red())); }
-    boxed(b)
+    boxed(s, b)
 }
 
 fn compose(s: &State, files: &[String], error: Option<&str>) -> El {
-    let mut drop = col().key("drop").h(70.0).radius(16.0).fill(Color::WHITE.alpha(0.06)).center()
+    // the black hole is the drop target: what lands there spins in and is gone
+    let drop = el().key("drop").size(176.0, 176.0).pixels(&s.fx.hole_px)
         .on_drop_files(|s: &mut State, f: &[std::path::PathBuf], _| { let p = f.iter().map(|x| x.display().to_string()).collect(); s.act(Action::AddFiles(p)) });
-    drop = if files.is_empty() { drop.child(small("Arraste arquivos aqui")) } else {
-        drop.child(small(files.iter().map(|f| f.rsplit(['\\', '/']).next().unwrap_or(f)).collect::<Vec<_>>().join(", ")))
+    let hint = if files.is_empty() { small("Arraste arquivos ou escreva") } else {
+        small(files.iter().map(|f| f.rsplit(['\\', '/']).next().unwrap_or(f)).collect::<Vec<_>>().join(", ")).color(c("#64D2FF"))
     };
     let mut sugs = col().gap(2.0);
-    for (i, (email, fav)) in s.ui.contacts.suggestions(&s.to.text).into_iter().take(4).enumerate() {
+    // suggestions only while typing the address, two at most: the box must fit its window
+    let typing = !s.to.text.trim().is_empty();
+    for (i, (email, fav)) in s.ui.contacts.suggestions(&s.to.text).into_iter().filter(|_| typing).take(2).enumerate() {
         let (pick, star) = (email.clone(), email.clone());
         sugs = sugs.child(row().key(&format!("sug-{i}")).h(28.0).px(8.0).center_y().gap(8.0)
-            .child(text(email.clone()).font(type_::LABEL).color(Color::WHITE).grow(1.0))
+            .child(line(email.clone(), type_::LABEL, Color::WHITE).grow(1.0))
             .on_press(move |s: &mut State| { s.to = rune::TextEdit::new(&pick); s.act(Action::To(pick.clone())) })
             .child(text(if fav { "★" } else { "☆" }).key(&format!("fav-{i}")).color(if fav { c("#FFD60A") } else { grey() })
                 .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone())))));
     }
-    let mut b = col().gap(8.0).child(title("Novo envio")).child(drop)
-        .child(text_input(&s.note, type_::BODY).key("note").color(Color::WHITE).placeholder("O que você quer passar adiante?", grey())
-            .on_edit(|s: &mut State| &mut s.note).on_input_change(|s: &mut State, _| { let n = s.note.text.clone(); s.act(Action::Note(n)) }))
-        .child(text_input(&s.to, type_::BODY).key("to").single_line().color(Color::WHITE).placeholder("Para: e-mail", grey())
-            .on_edit(|s: &mut State| &mut s.to).on_input_change(|s: &mut State, _| { let t = s.to.text.clone(); s.act(Action::To(t)) }))
-        .child(sugs)
-        .child(button("send", "Enviar", true).on_press(|s: &mut State| s.act(Action::Send)));
+    // the hole and its hint are centred; the fields and the button take the box's width
+    let mut b = col().gap(8.0)
+        .child(col().w_full().items_center().gap(4.0).child(drop).child(hint))
+        .child(field(text_input(&s.note, type_::BODY).key("note").w_full().h(40.0).color(Color::WHITE).placeholder("O que você quer passar adiante?", grey())
+            .on_edit(|s: &mut State| &mut s.note).on_input_change(|s: &mut State, _| { let n = s.note.text.clone(); s.act(Action::Note(n)) })))
+        .child(field(text_input(&s.to, type_::BODY).key("to").w_full().single_line().color(Color::WHITE).placeholder("Para: e-mail", grey())
+            .on_edit(|s: &mut State| &mut s.to).on_input_change(|s: &mut State, _| { let t = s.to.text.clone(); s.act(Action::To(t)) })))
+        .child(sugs.w_full())
+        .child(button("send", "Enviar", true).w_full().on_press(|s: &mut State| s.act(Action::Send)));
     if let Some(e) = error { b = b.child(text(e.to_string()).key("compose-error").font(type_::LABEL).color(red())); }
-    boxed(b)
+    boxed(s, b)
 }
 
 fn settings(s: &State) -> El {
     let on = s.ui.dnd;
-    boxed(col().gap(10.0)
+    boxed(s, col().gap(10.0)
         .child(title("Configurações"))
         .child(small(s.ui.email.clone().unwrap_or_default()))
+        .child(row().gap(10.0).center_y().child(small("Cor").grow(1.0)).children(HUES.iter().map(|&(h, name)| {
+            let on = (s.ui.hue - h).abs() < 0.5;
+            // the chosen colour gets a white ring
+            el().key(&format!("hue-{name}")).size(22.0, 22.0).radius(11.0).fill({ let [r, g, b] = trayui::fx::hsl(h, 1.0, 0.56); c(&format!("#{r:02x}{g:02x}{b:02x}")) })
+                .border(if on { 2.0 } else { 0.0 }, Color::WHITE)
+                .on_press(move |s: &mut State| s.act(Action::SetHue(h)))
+        })))
         .child(button("dnd", if on { "Não perturbe: ligado" } else { "Não perturbe: desligado" }, on).on_press(move |s: &mut State| s.act(Action::SetDnd(!on))))
         .child(button("signout", "Sair", false).on_press(|s: &mut State| s.act(Action::MenuSignOut)))
         .child(button("close", "Fechar", false).on_press(|s: &mut State| s.act(Action::Close))))
+}
+
+/// The right-click menu: one row per item, as the prototype's.
+fn menu(s: &State) -> El {
+    let item = |key: &str, label: &str, color: Color, a: Action| row().key(key).h(32.0).px(10.0).radius(8.0).center_y()
+        .child(text(label.to_string()).font(type_::BODY).color(color))
+        .on_press(move |s: &mut State| s.act(a.clone()));
+    let items = match &s.ui.email {
+        Some(email) => col().gap(2.0)
+            .child(line(email.clone(), type_::LABEL, c("#EBEBF5").alpha(0.45)).px(10.0).py(6.0))
+            .child(item("menu-send", "Novo envio", Color::WHITE, Action::MenuNewSend))
+            .child(item("menu-contacts", "Contatos", Color::WHITE, Action::MenuContacts))
+            .child(item("menu-settings", "Configurações", Color::WHITE, Action::MenuSettings))
+            .child(el().w_full().px(10.0).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.12))))
+            .child(item("menu-out", "Sair", red(), Action::MenuSignOut)),
+        None => col().child(item("menu-in", "Entrar", Color::WHITE, Action::MenuSignIn)),
+    };
+    boxed(s, items)
+}
+
+/// Favourites first, then recents; the star keeps someone at the top, a tap sends to them.
+fn contacts(s: &State, _query: &str) -> El {
+    let mut list = col().gap(2.0);
+    let all = s.ui.contacts.suggestions("");
+    if all.is_empty() { list = list.child(small("Ninguém ainda. Quem você enviar aparece aqui.")); }
+    for (i, (email, fav)) in all.into_iter().take(8).enumerate() {
+        let (send, star) = (email.clone(), email.clone());
+        list = list.child(row().key(&format!("contact-{i}")).h(32.0).px(8.0).gap(8.0).center_y()
+            .child(line(email.clone(), type_::BODY, Color::WHITE).grow(1.0))
+            .on_press(move |s: &mut State| s.act(Action::SendTo(send.clone())))
+            .child(text(if fav { "★" } else { "☆" }).key(&format!("star-{i}")).color(if fav { c("#FFD60A") } else { grey() })
+                .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone())))));
+    }
+    boxed(s, col().gap(10.0).child(title("Contatos")).child(list))
 }

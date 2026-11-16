@@ -31,13 +31,19 @@ pub enum Screen {
     Login { step: LoginStep, email: String, code: String, error: Option<String> },
     Compose { files: Vec<String>, note: String, to: String, error: Option<String> },
     Settings,
+    /// First start: how to keep the dot in sight (Windows hides new tray icons under "^").
+    PinHint,
+    /// The right-click menu, in the app's style: Novo envio, Contatos, Configurações, Sair.
+    Menu,
+    /// Favourites first, then recents; a tap starts a send to them.
+    Contacts { query: String },
     Pill { text: String, until: f64 },
     Disconnected,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    TrayClick, Accept, Ignore, Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
+    TrayClick, TrayRightClick, MenuContacts, SendTo(String), DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
 }
@@ -57,6 +63,12 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
 /// How a chat reads in the list: its name and where it lives.
 pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.app { "app" } else { "terminal" }) }
 
+/// A tray click this soon after a blur is the same gesture that blurred the box.
+const BLUR_CLICK_SECS: f64 = 0.35;
+
+/// The five colours, as the prototype offers them.
+pub const HUES: [(f32, &str); 5] = [(211.0, "Azul"), (145.0, "Verde"), (265.0, "Roxo"), (28.0, "Laranja"), (330.0, "Rosa")];
+
 pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça para rodar `handoff take`" }
 
 pub struct Ui {
@@ -68,6 +80,10 @@ pub struct Ui {
     pub mailbox_count: usize,
     pub contacts: Contacts,
     pub up: bool,
+    /// The user's colour (`HUES`).
+    pub hue: f32,
+    /// When a blur last closed a box: the tray click that caused it must not reopen it.
+    blurred_at: Option<f64>,
     queue: VecDeque<Request>,
     /// Who the loose send in flight goes to, until the daemon answers.
     sending: Option<String>,
@@ -75,7 +91,7 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, queue: VecDeque::new(), sending: None }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, blurred_at: None, queue: VecDeque::new(), sending: None }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -168,6 +184,8 @@ impl Ui {
 
     pub fn act(&mut self, a: Action, now: f64) -> Vec<LocalReq> {
         match a {
+            // pressing the dot blurs the box before its click arrives: that click only closed it
+            Action::TrayClick | Action::TrayRightClick if self.blurred_at.take().is_some_and(|t| now - t < BLUR_CLICK_SECS) => vec![],
             Action::Accept => match std::mem::replace(&mut self.screen, Screen::Hidden) {
                 Screen::Incoming { req, deadline, .. } => { self.screen = Screen::PickChat { req, deadline, chats: vec![], query: String::new() }; vec![LocalReq::ListChats] }
                 other => { self.screen = other; vec![] }
@@ -181,6 +199,32 @@ impl Ui {
                 out.extend(self.next());
                 out
             }
+            Action::TrayRightClick => {
+                if self.busy_with_request() { return vec![] }
+                self.screen = if matches!(self.screen, Screen::Menu) { Screen::Hidden } else { Screen::Menu };
+                vec![]
+            }
+            Action::MenuContacts => { if !self.busy_with_request() { self.screen = Screen::Contacts { query: String::new() } } vec![] }
+            Action::SendTo(to) => {
+                if !self.busy_with_request() { self.compose_screen(to) }
+                vec![]
+            }
+            Action::DropHover(true) | Action::DropFiles(_) if self.busy_with_request() => vec![],
+            Action::DropHover(over) => {
+                if over && !matches!(self.screen, Screen::Compose { .. }) { self.compose_screen(String::new()) }
+                vec![]
+            }
+            Action::DropFiles(paths) => {
+                if !matches!(self.screen, Screen::Compose { .. }) { self.compose_screen(String::new()) }
+                self.act(Action::AddFiles(paths), now)
+            }
+            // clicking elsewhere closes what is only browsed; a request, a send or a login stays
+            Action::Blur => {
+                if matches!(self.screen, Screen::Menu | Screen::Panel { .. } | Screen::Contacts { .. } | Screen::Settings) { self.screen = Screen::Hidden; self.blurred_at = Some(now) }
+                vec![]
+            }
+            Action::SetHue(h) => { self.hue = h; vec![] }
+            Action::Hover(on) => { if let Screen::Incoming { hover, .. } = &mut self.screen { *hover = on; } vec![] }
             Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
             Action::Ignore => if self.busy_with_request() { self.next() } else { vec![] },
             Action::TrayClick => {
@@ -234,6 +278,8 @@ impl Ui {
             Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
         }
     }
+
+    fn compose_screen(&mut self, to: String) { self.screen = Screen::Compose { files: vec![], note: String::new(), to, error: None } }
 
     fn login_screen(&mut self) { self.screen = Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: None }; }
 
@@ -507,5 +553,104 @@ mod tests {
         let c = |app| LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false, app };
         assert_eq!(chat_label(&c(true)), "Docs FA · app");
         assert_eq!(chat_label(&c(false)), "Docs FA · terminal");
+    }
+
+    #[test]
+    fn hovering_the_request_shows_its_buttons() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::Hover(true), 1.1);
+        assert!(matches!(u.screen, Screen::Incoming { hover: true, .. }));
+        u.act(Action::Hover(false), 1.2);
+        assert!(matches!(u.screen, Screen::Incoming { hover: false, .. }));
+    }
+
+    #[test]
+    fn choosing_a_colour_changes_it_at_once() {
+        let mut u = online();
+        assert_eq!(u.hue, 211.0);
+        u.act(Action::SetHue(145.0), 1.0);
+        assert_eq!(u.hue, 145.0);
+        assert_eq!(HUES.map(|h| h.0), [211.0, 145.0, 265.0, 28.0, 330.0]);
+    }
+
+    #[test]
+    fn the_pin_hint_closes_like_any_box() {
+        let mut u = online();
+        let before = u.tray();
+        u.screen = Screen::PinHint;
+        assert_eq!(u.tray(), before, "the hint does not change the dot");
+        u.act(Action::Close, 1.0);
+        assert!(matches!(u.screen, Screen::Hidden));
+    }
+
+    #[test] fn right_click_opens_the_app_menu() {
+        let mut u = online();
+        u.act(Action::TrayRightClick, 1.0);
+        assert!(matches!(u.screen, Screen::Menu));
+        u.act(Action::MenuContacts, 1.1);
+        assert!(matches!(u.screen, Screen::Contacts { .. }));
+    }
+    #[test] fn right_click_never_covers_a_request() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::TrayRightClick, 1.1);
+        assert!(matches!(u.screen, Screen::Incoming { .. }));
+    }
+    #[test] fn a_contact_starts_a_send_to_them() {
+        let mut u = online();
+        u.contacts.used("bob@m.com");
+        u.act(Action::SendTo("bob@m.com".into()), 1.0);
+        assert!(matches!(&u.screen, Screen::Compose { to, .. } if to == "bob@m.com"));
+    }
+    #[test] fn right_click_twice_closes_the_menu() {
+        let mut u = online();
+        u.act(Action::TrayRightClick, 1.0);
+        u.act(Action::TrayRightClick, 1.1);
+        assert!(matches!(u.screen, Screen::Hidden));
+    }
+
+    #[test] fn dragging_over_opens_the_hole() {
+        let mut u = online();
+        u.act(Action::DropHover(true), 1.0);
+        assert!(matches!(u.screen, Screen::Compose { .. }));
+    }
+    #[test] fn dropping_many_files_adds_each_once() {
+        let mut u = online();
+        u.act(Action::DropFiles(vec!["C:/a.png".into(), "C:/b.md".into(), "C:/a.png".into()]), 1.0);
+        assert!(matches!(&u.screen, Screen::Compose { files, .. } if files == &vec!["C:/a.png".to_string(), "C:/b.md".to_string()]));
+    }
+    #[test] fn a_drop_never_covers_a_request() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::DropFiles(vec!["C:/a.png".into()]), 1.1);
+        assert!(matches!(u.screen, Screen::Incoming { .. }));
+    }
+    #[test] fn losing_focus_closes_menus_but_never_a_request() {
+        let mut u = online();
+        u.act(Action::TrayRightClick, 1.0);
+        u.act(Action::Blur, 1.1);
+        assert!(matches!(u.screen, Screen::Hidden));
+        u.on_event(incoming("p1", Kind::Loose), 1.2);
+        u.act(Action::Blur, 1.3);
+        assert!(matches!(u.screen, Screen::Incoming { .. }));
+    }
+
+    #[test]
+    fn clicking_the_dot_to_close_does_not_reopen() {
+        // the mouse-down on the taskbar blurs the box first, then the tray click arrives
+        let mut u = online();
+        u.act(Action::TrayClick, 1.0);
+        assert!(matches!(u.screen, Screen::Panel { .. }));
+        u.act(Action::Blur, 2.0);
+        u.act(Action::TrayClick, 2.1);
+        assert!(matches!(u.screen, Screen::Hidden), "{:?}", u.screen);
+        u.act(Action::TrayRightClick, 3.0);
+        u.act(Action::Blur, 4.0);
+        u.act(Action::TrayRightClick, 4.1);
+        assert!(matches!(u.screen, Screen::Hidden), "{:?}", u.screen);
+        // a click well after a blur opens as usual
+        u.act(Action::TrayClick, 5.0);
+        assert!(matches!(u.screen, Screen::Panel { .. }));
     }
 }

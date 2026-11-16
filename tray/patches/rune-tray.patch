@@ -1,0 +1,222 @@
+diff --git a/crates/rune/src/tray.rs b/crates/rune/src/tray.rs
+index 60ccb02..c4c6cae 100644
+--- a/crates/rune/src/tray.rs
++++ b/crates/rune/src/tray.rs
+@@ -48,6 +48,9 @@ pub enum TrayEvent {
+     Activate { token: Option<String> },
+     /// A menu item's `id`.
+     Menu(String),
++    /// A secondary click when the tray has no menu items, at the cursor in screen pixels, so an
++    /// app can show a menu of its own (Windows; other platforms keep their native menu).
++    Secondary { x: i32, y: i32 },
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -115,6 +118,23 @@ impl Tray {
+         #[cfg(not(any(all(target_os = "linux", feature = "dbus"), target_os = "windows")))]
+         let _ = menu;
+     }
++    /// Swaps the icon in place, without removing it from the notification area (Windows; elsewhere
++    /// a no-op). A size that doesn't match its pixels is ignored.
++    pub fn set_icon(&self, icon: TrayIcon) {
++        if icon.rgba.len() != icon.width as usize * icon.height as usize * 4 { return; }
++        #[cfg(target_os = "windows")]
++        self.native.set_icon(icon);
++        #[cfg(not(target_os = "windows"))]
++        let _ = icon;
++    }
++    /// The icon's rectangle on screen (x, y, width, height in pixels), or `None` when it is hidden
++    /// in the overflow area or the platform can't tell (everything but Windows).
++    pub fn icon_rect(&self) -> Option<(i32, i32, i32, i32)> {
++        #[cfg(target_os = "windows")]
++        { self.native.icon_rect() }
++        #[cfg(not(target_os = "windows"))]
++        { None }
++    }
+     pub fn set_tooltip(&self, tooltip: impl Into<String>) {
+         #[cfg(any(all(target_os = "linux", feature = "dbus"), target_os = "windows"))]
+         self.native.set_tooltip(tooltip.into());
+diff --git a/crates/rune/src/tray/win32.rs b/crates/rune/src/tray/win32.rs
+index 8d7a72a..cdcbf9a 100644
+--- a/crates/rune/src/tray/win32.rs
++++ b/crates/rune/src/tray/win32.rs
+@@ -1,16 +1,17 @@
+ //! `Shell_NotifyIcon` on a message-only window that owns its thread and message loop. A left
+ //! click activates; a right click opens a `TrackPopupMenu` menu. The icon comes back when
+ //! Explorer restarts (`TaskbarCreated`).
+-use super::{Handler, TrayError, TrayEvent, TrayItem, TraySpec};
+-use std::{ptr, sync::{Arc, Mutex, mpsc}, thread::JoinHandle};
++use super::{Handler, TrayError, TrayEvent, TrayIcon, TrayItem, TraySpec};
++use std::{cell::Cell, ptr, sync::{Arc, Mutex, mpsc}, thread::JoinHandle};
+ use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Shell::*, WindowsAndMessaging::*}};
+ 
+ const CALLBACK: u32 = WM_APP + 1;
+ const UPDATE: u32 = WM_APP + 2;
+ const ICON_ID: u32 = 1;
+ 
+-struct Model { tooltip: String, menu: Vec<TrayItem> }
+-struct Context { model: Arc<Mutex<Model>>, on_event: Handler, icon: HICON, taskbar_created: u32 }
++struct Model { tooltip: String, menu: Vec<TrayItem>, icon: Option<TrayIcon> }
++// `icon` changes only on the tray thread (UPDATE), which also owns and destroys it
++struct Context { model: Arc<Mutex<Model>>, on_event: Handler, icon: Cell<HICON>, taskbar_created: u32 }
+ pub(super) struct Native { window: isize, model: Arc<Mutex<Model>>, worker: Option<JoinHandle<()>> }
+ 
+ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+@@ -20,12 +21,12 @@ fn last_error(what: &str) -> TrayError {
+ }
+ 
+ /// A 32-bit BGRA icon; the AND mask is the inverted alpha, which Windows ignores beside alpha.
+-fn create_icon(spec: &TraySpec) -> HICON {
+-    let mut bgra = spec.icon.rgba.clone();
++fn create_icon(icon: &TrayIcon) -> HICON {
++    let mut bgra = icon.rgba.clone();
+     let mut mask = Vec::with_capacity(bgra.len() / 4);
+     for p in bgra.chunks_exact_mut(4) { p.swap(0, 2); mask.push(p[3].wrapping_sub(u8::MAX)); }
+     // SAFETY: Both buffers hold width × height pixels and outlive the call, which copies them.
+-    unsafe { CreateIcon(ptr::null_mut(), spec.icon.width as i32, spec.icon.height as i32, 1, 32, mask.as_ptr(), bgra.as_ptr()) }
++    unsafe { CreateIcon(ptr::null_mut(), icon.width as i32, icon.height as i32, 1, 32, mask.as_ptr(), bgra.as_ptr()) }
+ }
+ 
+ fn data(hwnd: HWND, flags: u32) -> NOTIFYICONDATAW {
+@@ -45,7 +46,7 @@ fn set_tip(data: &mut NOTIFYICONDATAW, tooltip: &str) {
+ fn notify(hwnd: HWND, context: &Context, message: NOTIFY_ICON_MESSAGE) -> bool {
+     let mut data = data(hwnd, NIF_MESSAGE | NIF_ICON | NIF_TIP);
+     data.uCallbackMessage = CALLBACK;
+-    data.hIcon = context.icon;
++    data.hIcon = context.icon.get();
+     set_tip(&mut data, &context.model.lock().unwrap().tooltip);
+     // SAFETY: `data` is fully initialized for this window's icon.
+     unsafe { Shell_NotifyIconW(message, &data) != 0 }
+@@ -94,6 +95,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
+             CALLBACK => {
+                 let event = match l as u32 {
+                     WM_LBUTTONUP => Some(TrayEvent::Activate { token: None }),
++                    WM_RBUTTONUP if context.model.lock().unwrap().menu.is_empty() => {
++                        let mut at = POINT { x: 0, y: 0 };
++                        GetCursorPos(&mut at);
++                        Some(TrayEvent::Secondary { x: at.x, y: at.y })
++                    }
+                     WM_RBUTTONUP => pick(hwnd, context).map(TrayEvent::Menu),
+                     _ => None,
+                 };
+@@ -102,7 +108,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
+                 }
+                 0
+             }
+-            UPDATE => { notify(hwnd, context, NIM_MODIFY); 0 }
++            UPDATE => {
++                let fresh = context.model.lock().unwrap().icon.take();
++                if let Some(fresh) = fresh {
++                    let new = create_icon(&fresh);
++                    if !new.is_null() {
++                        let old = context.icon.replace(new);
++                        notify(hwnd, context, NIM_MODIFY);
++                        if !old.is_null() { DestroyIcon(old); }
++                        return 0;
++                    }
++                }
++                notify(hwnd, context, NIM_MODIFY);
++                0
++            }
+             WM_DESTROY => {
+                 Shell_NotifyIconW(NIM_DELETE, &data(hwnd, 0));
+                 PostQuitMessage(0);
+@@ -133,14 +152,14 @@ fn create(context: &mut Context) -> Result<HWND, TrayError> {
+ 
+ impl Native {
+     pub(super) fn new(spec: TraySpec, on_event: Handler) -> Result<Self, TrayError> {
+-        let model = Arc::new(Mutex::new(Model { tooltip: spec.tooltip.clone(), menu: spec.menu.clone() }));
++        let model = Arc::new(Mutex::new(Model { tooltip: spec.tooltip.clone(), menu: spec.menu.clone(), icon: None }));
+         let shared = model.clone();
+         let (ready, result) = mpsc::sync_channel(1);
+         let worker = std::thread::Builder::new().name("rune-tray".into()).spawn(move || {
+-            let icon = create_icon(&spec);
++            let icon = create_icon(&spec.icon);
+             // SAFETY: The name is NUL-terminated.
+             let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
+-            let mut context = Box::new(Context { model: shared, on_event, icon, taskbar_created });
++            let mut context = Box::new(Context { model: shared, on_event, icon: Cell::new(icon), taskbar_created });
+             match create(&mut context) {
+                 Ok(hwnd) => { let _ = ready.send(Ok(hwnd as isize)); }
+                 Err(e) => {
+@@ -154,6 +173,7 @@ impl Native {
+             unsafe {
+                 let mut msg: MSG = std::mem::zeroed();
+                 while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&msg); DispatchMessageW(&msg); }
++                let icon = context.icon.get();
+                 if !icon.is_null() { DestroyIcon(icon); }
+             }
+             drop(context);
+@@ -173,6 +193,19 @@ impl Native {
+     }
+     pub(super) fn set_menu(&self, menu: Vec<TrayItem>) { self.model.lock().unwrap().menu = menu; }
+     pub(super) fn set_tooltip(&self, tooltip: String) { self.model.lock().unwrap().tooltip = tooltip; self.update(); }
++    /// The newest icon wins: a burst of calls makes one swap on the tray thread.
++    pub(super) fn set_icon(&self, icon: TrayIcon) { self.model.lock().unwrap().icon = Some(icon); self.update(); }
++    pub(super) fn icon_rect(&self) -> Option<(i32, i32, i32, i32)> {
++        // SAFETY: Plain data, zero-initialised, naming this process's icon by window and id.
++        unsafe {
++            let mut id: NOTIFYICONIDENTIFIER = std::mem::zeroed();
++            id.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as u32;
++            id.hWnd = self.window as HWND;
++            id.uID = ICON_ID;
++            let mut r: RECT = std::mem::zeroed();
++            (Shell_NotifyIconGetRect(&id, &mut r) == 0 && r.right > r.left).then(|| (r.left, r.top, r.right - r.left, r.bottom - r.top))
++        }
++    }
+ }
+ 
+ /// The windows of the trays alive now, so a fast exit can take their icons off the
+diff --git a/crates/rune/src/window/draw.rs b/crates/rune/src/window/draw.rs
+index 3df6003..e04c730 100644
+--- a/crates/rune/src/window/draw.rs
++++ b/crates/rune/src/window/draw.rs
+@@ -376,7 +376,7 @@ impl<S: 'static> Host<S> {
+         // `Frame::draw_ui` included.
+         #[cfg(target_os = "windows")]
+         let part = {
+-            let whole = if l.alpha.is_some() { Some("alpha") } else if images_changed { Some("image") }
++            let whole = if l.alpha.is_some() { Some("alpha") } else if rt.clear_color()[3] < 1.0 { Some("transparent") } else if images_changed { Some("image") }
+                 else if !l.config.usage.contains(wgpu::TextureUsages::COPY_DST) { Some("no copies") } else { None };
+             match l.native.damage.plan(&rt.instances, size, rt.clear_color(), whole.is_none()) {
+                 super::damage::Plan::All(why) => { whole_why = Some(whole.unwrap_or(why)); None }
+diff --git a/crates/rune/src/window/spec.rs b/crates/rune/src/window/spec.rs
+index b073401..63f1c9c 100644
+--- a/crates/rune/src/window/spec.rs
++++ b/crates/rune/src/window/spec.rs
+@@ -75,6 +75,8 @@ pub struct WindowOptions {
+     /// Clicks, and so hover, pass to whatever is below.
+     pub click_through: bool,
+     pub always_on_top: bool,
++    /// Windows: no taskbar button, as a tray popover (a tool window elsewhere has no meaning).
++    pub skip_taskbar: bool,
+     pub visible: bool,
+     /// Physical desktop coordinates, not points. Use a display's position unchanged.
+     pub position: Option<(i32, i32)>,
+@@ -94,7 +96,7 @@ impl Default for WindowOptions {
+     fn default() -> Self {
+         Self {
+             transparent: false, borderless: false, click_through: false,
+-            always_on_top: false, visible: true, position: None, physical_size: None,
++            always_on_top: false, skip_taskbar: false, visible: true, position: None, physical_size: None,
+             min_size: None, max_size: None, resizable: true,
+         }
+     }
+@@ -118,7 +120,7 @@ impl WindowOptions {
+     /// One transparent, borderless, topmost, click-through overlay covering this display.
+     pub fn overlay(display: &Display) -> Self {
+         Self {
+-            transparent: true, borderless: true, click_through: true, always_on_top: true,
++            transparent: true, borderless: true, click_through: true, always_on_top: true, skip_taskbar: true,
+             visible: true, position: Some(display.position), physical_size: Some(display.size),
+             min_size: Some((0.0, 0.0)), max_size: None, resizable: true,
+         }
+@@ -156,6 +158,8 @@ impl WindowOptions {
+         if let Some((w, h)) = self.max_size { attrs = attrs.with_max_inner_size(LogicalSize::new(w, h)); }
+         if let Some((x, y)) = self.position { attrs = attrs.with_position(PhysicalPosition::new(x, y)); }
+         if let Some((w, h)) = self.physical_size { attrs = attrs.with_inner_size(PhysicalSize::new(w, h)); }
++        #[cfg(target_os = "windows")]
++        if self.skip_taskbar { use winit::platform::windows::WindowAttributesExtWindows; attrs = attrs.with_skip_taskbar(true); }
+         attrs
+     }
+ }
