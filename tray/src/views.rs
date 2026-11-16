@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 use rune::tok::type_;
 use rune::{Color, Cx, El, Shape, canvas, col, el, row, text, text_input};
 use trayui::motion::{box_radius, box_size};
-use trayui::ui::{Action, LoginStep, Request, Screen, Tab, chat_label, empty_hint};
+use trayui::ui::{Action, HUES, LoginStep, Request, Screen, Tab, chat_label, empty_hint};
 
 use crate::{SPRING, State};
 
@@ -65,6 +65,10 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Login { step, error, .. } => login(s, *step, error.as_deref()),
         Screen::Compose { files, error, .. } => compose(s, files, error.as_deref()),
         Screen::Settings => settings(s),
+        Screen::PinHint => boxed(s, col().gap(10.0)
+            .child(title("Deixe a bolinha à vista"))
+            .child(small("O Windows esconde ícones novos na setinha ^ da barra. Arraste a bolinha de lá para a barra: assim você vê quando alguém quer se conectar."))
+            .child(button("pin-ok", "Entendi", true).on_press(|s: &mut State| s.act(Action::Close)))),
     }
 }
 
@@ -204,6 +208,13 @@ fn settings(s: &State) -> El {
     boxed(s, col().gap(10.0)
         .child(title("Configurações"))
         .child(small(s.ui.email.clone().unwrap_or_default()))
+        .child(row().gap(10.0).center_y().child(small("Cor").grow(1.0)).children(HUES.iter().map(|&(h, name)| {
+            let on = (s.ui.hue - h).abs() < 0.5;
+            // the chosen colour gets a white ring
+            el().key(&format!("hue-{name}")).size(22.0, 22.0).radius(11.0).fill({ let [r, g, b] = trayui::fx::hsl(h, 1.0, 0.56); c(&format!("#{r:02x}{g:02x}{b:02x}")) })
+                .border(if on { 2.0 } else { 0.0 }, Color::WHITE)
+                .on_press(move |s: &mut State| s.act(Action::SetHue(h)))
+        })))
         .child(button("dnd", if on { "Não perturbe: ligado" } else { "Não perturbe: desligado" }, on).on_press(move |s: &mut State| s.act(Action::SetDnd(!on))))
         .child(button("signout", "Sair", false).on_press(|s: &mut State| s.act(Action::MenuSignOut)))
         .child(button("close", "Fechar", false).on_press(|s: &mut State| s.act(Action::Close))))

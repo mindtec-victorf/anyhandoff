@@ -3,4 +3,5 @@ pub mod contacts;
 pub mod fx;
 pub mod icon;
 pub mod motion;
+pub mod settings;
 pub mod ui;

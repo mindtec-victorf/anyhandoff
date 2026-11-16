@@ -47,7 +47,7 @@ pub fn start(handle: AppHandle<State>) -> mpsc::UnboundedSender<LocalReq> {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 };
-                handle.update(|s, tx| { s.ui.connected(true); s.send(vec![LocalReq::Conns]); s.after(); moving(tx); });
+                handle.update(|s, tx| { s.ui.connected(true); s.pin_hint_once(); s.send(vec![LocalReq::Conns]); s.after(); moving(tx); });
                 let (mut sink, mut stream) = ws.split();
                 loop {
                     tokio::select! {

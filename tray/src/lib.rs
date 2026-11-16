@@ -10,6 +10,7 @@ use local::LocalReq;
 use rune::{AppHandle, Pixels, Spring, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, TextEdit, Tx};
 use tokio::sync::mpsc;
 use trayui::contacts::Contacts;
+use trayui::settings::Settings;
 use trayui::fx::{Canvas, hole::Hole, orb::Orb, threads::{ThreadGoal, Threads}};
 use trayui::icon::tray_icon;
 use trayui::ui::{Action, Screen, TrayState, Ui};
@@ -19,12 +20,10 @@ pub const W: f32 = 320.0;
 pub const H: f32 = 440.0;
 /// The prototype's spring (mass 1, stiffness 210, damping 22): `trayui::motion::spring_from`.
 pub const SPRING: Spring = Spring::new(0.434, 0.241);
-/// The user's colour until settings exist (plan 4, task 5).
-const HUE: f32 = 211.0;
 
 /// What the shell thread applies: show/hide the box and redraw the tray icon.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool }
+pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool, pub hue: f32 }
 
 pub struct State {
     pub ui: Ui,
@@ -38,6 +37,7 @@ pub struct State {
     pub note: TextEdit,
     pub to: TextEdit,
     pub fx: Fx,
+    settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
     /// The screen the text fields were last filled for.
@@ -57,7 +57,7 @@ pub struct Fx {
 
 impl Fx {
     fn new() -> Fx {
-        Fx { orb: Orb::new(1), threads: Threads::new(HUE), hole: Hole::new(1), orb_px: Pixels::new(), threads_px: Pixels::new(), hole_px: Pixels::new(), k: 0.0, last: None, scene: None }
+        Fx { orb: Orb::new(1), threads: Threads::new(211.0), hole: Hole::new(1), orb_px: Pixels::new(), threads_px: Pixels::new(), hole_px: Pixels::new(), k: 0.0, last: None, scene: None }
     }
 }
 
@@ -84,6 +84,8 @@ pub fn anchor(icon: (i32, i32, i32, i32), scale: f64, display: (i32, i32, u32, u
     (x, y)
 }
 
+fn settings_file() -> PathBuf { contacts_file().with_file_name("settings.json") }
+
 fn contacts_file() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Handoff").join("contacts.json")
 }
@@ -91,7 +93,10 @@ fn contacts_file() -> PathBuf {
 impl State {
     pub fn new() -> State {
         let contacts: Contacts = std::fs::read_to_string(contacts_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        State { ui: Ui::new(contacts.clone()), t: 0.0, out: None, shell: None, fx: Fx::new(), last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
+        let settings = Settings::load(&settings_file());
+        let mut ui = Ui::new(contacts.clone());
+        ui.hue = settings.hue;
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
@@ -110,17 +115,26 @@ impl State {
     /// After any change: tell the shell when visibility or the tray state moved, and keep contacts on disk.
     pub fn after(&mut self) {
         self.sync_edits();
-        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some() };
+        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue };
         if self.last != Some(now) {
             self.last = Some(now);
             if let Some(sh) = &self.shell { let _ = sh.send(now); }
         }
+        if self.ui.hue != self.settings.hue { self.settings.hue = self.ui.hue; self.settings.save(&settings_file()); }
         if self.ui.contacts != self.saved {
             self.saved = self.ui.contacts.clone();
             let f = contacts_file();
             if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
             let _ = std::fs::write(f, serde_json::to_string_pretty(&self.saved).unwrap_or_default());
         }
+    }
+
+    /// First connection after install: teach pinning the dot (spec §10 risk 3), once ever.
+    pub fn pin_hint_once(&mut self) {
+        if self.settings.pinned_hint_seen || !matches!(self.ui.screen, Screen::Hidden) { return }
+        self.settings.pinned_hint_seen = true;
+        self.settings.save(&settings_file());
+        self.ui.screen = Screen::PinHint;
     }
 
     /// A screen starts with its fields showing what the Ui holds (empty for a new one), never the last use's text.
@@ -155,7 +169,7 @@ impl State {
                 fx.orb_px.set(240, 240, c.straight());
             }
             Screen::Calling { pkg, state, .. } => {
-                if fx.scene.as_deref() != Some(pkg.as_str()) { fx.scene = Some(pkg.clone()); fx.threads = Threads::new(HUE); }
+                if fx.scene.as_deref() != Some(pkg.as_str()) { fx.scene = Some(pkg.clone()); fx.threads = Threads::new(self.ui.hue); }
                 fx.threads.set_goal(goal(state));
                 fx.threads.step(dt);
                 let mut c = Canvas::new(464, 240);
@@ -191,7 +205,7 @@ fn menu(signed_in: bool) -> Vec<TrayItem> {
 }
 
 fn make_tray(sh: Shell, handle: AppHandle<State>) -> Option<Tray> {
-    let (w, h, px) = tray_icon(sh.tray, 211.0);
+    let (w, h, px) = tray_icon(sh.tray, sh.hue, 0.0);
     Tray::new(TraySpec::new("handoff", "Handoff", TrayIcon::rgba(w, h, px)).tooltip("Handoff").menu(menu(sh.signed_in)), move |ev| {
         let a = match ev {
             TrayEvent::Activate { .. } => Action::TrayClick,
@@ -207,11 +221,26 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>) {
     std::thread::spawn(move || {
         let mut tray: Option<Tray> = None;
         let mut shown: Option<Shell> = None;
-        while let Ok(mut sh) = rx.recv() {
+        let start = std::time::Instant::now();
+        let icon = |sh: Shell| { let (w, h, px) = tray_icon(sh.tray, sh.hue, start.elapsed().as_secs_f64()); TrayIcon::rgba(w, h, px) };
+        loop {
+            // a living dot (breathing, blinking, shimmering) gets a new frame 15 times a second
+            let alive = shown.is_some_and(|p| matches!(p.tray, TrayState::Live | TrayState::Mail | TrayState::Ink));
+            let next = if alive {
+                match rx.recv_timeout(Duration::from_millis(66)) { Ok(sh) => Some(sh), Err(std_mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return }
+            } else {
+                match rx.recv() { Ok(sh) => Some(sh), Err(_) => return }
+            };
+            let Some(mut sh) = next else {
+                if let (Some(t), Some(sh)) = (&tray, shown) { t.set_icon(icon(sh)) }
+                continue;
+            };
             while let Ok(newer) = rx.try_recv() { sh = newer; }
-            if shown.is_none_or(|p| p.tray != sh.tray || p.signed_in != sh.signed_in) {
+            if tray.is_none() || shown.is_none_or(|p| p.signed_in != sh.signed_in) {
                 drop(tray.take());
                 tray = make_tray(sh, handle.clone());
+            } else if shown.is_none_or(|p| p.tray != sh.tray || p.hue != sh.hue) {
+                if let Some(t) = &tray { t.set_icon(icon(sh)) }
             }
             if shown.is_none_or(|p| p.visible != sh.visible) {
                 if sh.visible {

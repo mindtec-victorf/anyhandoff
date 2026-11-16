@@ -31,13 +31,15 @@ pub enum Screen {
     Login { step: LoginStep, email: String, code: String, error: Option<String> },
     Compose { files: Vec<String>, note: String, to: String, error: Option<String> },
     Settings,
+    /// First start: how to keep the dot in sight (Windows hides new tray icons under "^").
+    PinHint,
     Pill { text: String, until: f64 },
     Disconnected,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    TrayClick, Accept, Ignore, Hover(bool), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
+    TrayClick, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
 }
@@ -57,6 +59,9 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
 /// How a chat reads in the list: its name and where it lives.
 pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.app { "app" } else { "terminal" }) }
 
+/// The five colours, as the prototype offers them.
+pub const HUES: [(f32, &str); 5] = [(211.0, "Azul"), (145.0, "Verde"), (265.0, "Roxo"), (28.0, "Laranja"), (330.0, "Rosa")];
+
 pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça para rodar `handoff take`" }
 
 pub struct Ui {
@@ -68,6 +73,8 @@ pub struct Ui {
     pub mailbox_count: usize,
     pub contacts: Contacts,
     pub up: bool,
+    /// The user's colour (`HUES`).
+    pub hue: f32,
     queue: VecDeque<Request>,
     /// Who the loose send in flight goes to, until the daemon answers.
     sending: Option<String>,
@@ -75,7 +82,7 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, queue: VecDeque::new(), sending: None }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, queue: VecDeque::new(), sending: None }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -181,6 +188,7 @@ impl Ui {
                 out.extend(self.next());
                 out
             }
+            Action::SetHue(h) => { self.hue = h; vec![] }
             Action::Hover(on) => { if let Screen::Incoming { hover, .. } = &mut self.screen { *hover = on; } vec![] }
             Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
             Action::Ignore => if self.busy_with_request() { self.next() } else { vec![] },
@@ -518,5 +526,24 @@ mod tests {
         assert!(matches!(u.screen, Screen::Incoming { hover: true, .. }));
         u.act(Action::Hover(false), 1.2);
         assert!(matches!(u.screen, Screen::Incoming { hover: false, .. }));
+    }
+
+    #[test]
+    fn choosing_a_colour_changes_it_at_once() {
+        let mut u = online();
+        assert_eq!(u.hue, 211.0);
+        u.act(Action::SetHue(145.0), 1.0);
+        assert_eq!(u.hue, 145.0);
+        assert_eq!(HUES.map(|h| h.0), [211.0, 145.0, 265.0, 28.0, 330.0]);
+    }
+
+    #[test]
+    fn the_pin_hint_closes_like_any_box() {
+        let mut u = online();
+        let before = u.tray();
+        u.screen = Screen::PinHint;
+        assert_eq!(u.tray(), before, "the hint does not change the dot");
+        u.act(Action::Close, 1.0);
+        assert!(matches!(u.screen, Screen::Hidden));
     }
 }
