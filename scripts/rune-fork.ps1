@@ -11,8 +11,12 @@ $Dest = Join-Path $Tray "vendor\rune"
 $Patch = (Resolve-Path (Join-Path $Tray "patches\rune-tray.patch")).Path
 # already at the pinned commit with the patch applied: touch nothing, so Rune is not rebuilt
 if ((Test-Path "$Dest\.git") -and ((git -c safe.directory=* -C $Dest rev-parse HEAD) -eq $Rev)) {
-  git -c safe.directory=* -C $Dest apply --reverse --check --whitespace=nowarn $Patch 2>$null
-  if ($LASTEXITCODE -eq 0) { Write-Host "Rune com o patch do Handoff já está pronto em $Dest"; exit 0 }
+  # git writes to stderr when the patch changed; under "Stop" Windows PowerShell 5.1 would abort on it
+  $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+  git -c safe.directory=* -C $Dest apply --reverse --check --whitespace=nowarn $Patch 2>$null | Out-Null
+  $applied = $LASTEXITCODE -eq 0
+  $ErrorActionPreference = $prev
+  if ($applied) { Write-Host "Rune com o patch do Handoff já está pronto em $Dest"; exit 0 }
 }
 if (-not (Test-Path "$Dest\.git")) { git -c safe.directory=* -c core.autocrlf=false clone --quiet --no-checkout $Source $Dest }
 # the patch is LF: keep the checkout LF too

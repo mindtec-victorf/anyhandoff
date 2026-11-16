@@ -16,19 +16,24 @@ public static class JobCap {
     var j = CreateJobObject(IntPtr.Zero, null); var i = new EXT();
     i.Basic.LimitFlags = 0x200 | 0x2000; // JOB_MEMORY | KILL_ON_JOB_CLOSE
     i.JobMemoryLimit = (UIntPtr)(ulong)bytes;
-    SetInformationJobObject(j, 9, ref i, Marshal.SizeOf(typeof(EXT))); return j;
+    if (!SetInformationJobObject(j, 9, ref i, Marshal.SizeOf(typeof(EXT)))) throw new Exception("o Windows recusou o teto de memória");
+    return j;
   }
   public static bool Put(IntPtr j, IntPtr p) { return AssignProcessToJobObject(j, p); }
 }
 "@
 $env:CARGO_BUILD_JOBS = "$Jobs"
 $job = [JobCap]::Make([long]$MaxMB * 1MB)
-$psi = New-Object System.Diagnostics.ProcessStartInfo "cargo", ("+stable " + ($CargoArgs -join " "))
+# the real cargo.exe, not rustup's `cargo` proxy: the proxy starts it as a child that could run
+# before this script puts the process in the job, and so escape the cap
+$cargoExe = (& rustup which cargo --toolchain stable).Trim()
+if (-not (Test-Path $cargoExe)) { throw "cargo do toolchain stable não encontrado" }
+$psi = New-Object System.Diagnostics.ProcessStartInfo $cargoExe, ($CargoArgs -join " ")
 $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
 $psi.WorkingDirectory = (Get-Location).Path
 $p = [System.Diagnostics.Process]::Start($psi)
-# the first rustc starts after cargo resolves the graph, so cargo joins the job before any child exists
-[JobCap]::Put($job, $p.Handle) | Out-Null
+# cargo resolves the crate graph (hundreds of ms) before its first rustc: it joins the job first
+if (-not [JobCap]::Put($job, $p.Handle)) { $p.Kill(); throw "não deu para pôr o cargo no teto de memória" }
 $err = $p.StandardError.ReadToEndAsync(); $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
 ($out + $err.Result) | Out-File -Encoding utf8 $Log
 "EXIT $($p.ExitCode)"
