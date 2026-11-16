@@ -50,7 +50,8 @@ pub enum LocalEvent {
     LoginError { code: String },
     Incoming { pkg: String, from: String, from_chat: String, kind: Kind, summary: String, files: usize, from_mailbox: bool },
     Chats { chats: Vec<LocalChat> },
-    Pairing { pkg: String, state: PairState },
+    /// `peer` is set on the side that asked (the UI shows "Chamando <peer>…"); the receiving side knows it from Incoming.
+    Pairing { pkg: String, peer: Option<String>, state: PairState },
     Sent { pkg: String, to_mailbox: bool },
     Mailbox { items: Vec<MailView> },
     Delivered { pkg: String, chat: String },
