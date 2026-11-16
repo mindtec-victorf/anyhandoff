@@ -157,6 +157,8 @@ impl State {
         let settings = Settings::load(&settings_file());
         let mut ui = Ui::new(contacts.clone());
         ui.hue = settings.hue;
+        // hosting resumes from the start: no early save may record it as off
+        if settings.host_relay { ui.host = trayui::ui::HostState::Starting }
         State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
     }
 
@@ -180,7 +182,7 @@ impl State {
     }
 
     /// The app opens hosting again if it was hosting when it closed.
-    pub fn resume_hosting(&mut self) { if self.settings.host_relay { self.act(Action::SetHost(true)) } }
+    pub fn resume_hosting(&mut self) { if matches!(self.ui.host, trayui::ui::HostState::Starting) && self.relay.is_none() { self.start_hosting() } }
 
     /// Seconds since the app started, from its own clock.
     pub fn now(&self) -> f64 { self.epoch.elapsed().as_secs_f64() }
