@@ -54,7 +54,7 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
     }
 }
 
-pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça \"pega o pacote\"" }
+pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça para rodar `handoff take`" }
 
 pub struct Ui {
     pub screen: Screen,
@@ -312,7 +312,7 @@ mod tests {
         u.act(Action::Accept, 2.0);
         u.on_event(chats(&[]), 2.0);
         assert!(matches!(&u.screen, Screen::PickChat { chats, .. } if chats.is_empty()));
-        assert_eq!(empty_hint(), "Nenhum chat aberto — abra um e peça \"pega o pacote\"");
+        assert_eq!(empty_hint(), "Nenhum chat aberto — abra um e peça para rodar `handoff take`");
     }
 
     #[test]

@@ -117,7 +117,7 @@ async fn two_daemons_pair_and_their_chats_talk() {
     send(&mut v, LocalReq::Say { conn: conn.clone(), text: "Botão fixo?".into() }).await;
     let got = posted_until(&cposted, 2).await;
     assert_eq!((got[1].0.as_str(), got[1].1.as_str()), ("v: Docs FA", "Telas do FA"));
-    assert!(got[1].2.starts_with("Botão fixo?") && got[1].2.contains("handoff_say"));
+    assert!(got[1].2.starts_with("Botão fixo?") && got[1].2.contains(&format!("say {conn} ")));
 
     send(&mut v, LocalReq::Say { conn: conn.clone(), text: "um".into() }).await;
     send(&mut v, LocalReq::Say { conn: conn.clone(), text: "dois".into() }).await;

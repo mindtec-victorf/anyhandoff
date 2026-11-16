@@ -12,13 +12,28 @@ use crate::store::{DaemonState, DaemonStore};
 /// Prefix of Handoff's own notices between daemons; a notice is never answered with another notice.
 pub const NOTICE: &str = "⚠ [Handoff] ";
 
+/// The `handoff` CLI installed next to this daemon, so any chat can answer from its terminal
+/// without an MCP or a skill. Plain "handoff" when it is not there (tests, PATH installs).
+pub(crate) fn cli() -> &'static str {
+    static CLI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CLI.get_or_init(|| {
+        let p = std::env::current_exe().ok().map(|e| e.with_file_name(format!("handoff{}", std::env::consts::EXE_SUFFIX)));
+        // forward slashes: a Windows path then survives both Bash and PowerShell unquoted
+        match p.filter(|p| p.is_file()).map(|p| p.display().to_string().replace('\\', "/")) {
+            Some(p) if p.contains(' ') => format!("\"{p}\""),
+            Some(p) => p,
+            None => "handoff".into(),
+        }
+    })
+}
+
 /// Every delivery comes from a short-lived `claude -p`: the chat must learn how to answer, or it will
 /// SendMessage back to a sender that no longer exists.
 pub(crate) fn reply_footer(peer: &str, conn: &str) -> String {
-    format!("\n\n— Mensagem de {peer} pelo Handoff. Para responder, use a ferramenta handoff_say com conn={conn}. Não use SendMessage: este remetente é temporário e não recebe respostas.")
+    format!("\n\n— Mensagem de {peer} pelo Handoff. Para responder, rode no terminal: {} say {conn} \"sua resposta\". Não use SendMessage: este remetente é temporário e não recebe respostas.", cli())
 }
-pub(crate) fn loose_footer(from: &str) -> String {
-    format!("\n\n— Pacote de {from} pelo Handoff. Para responder, use a ferramenta handoff_pair com to_email={from} (abre uma conversa). Não use SendMessage: este remetente é temporário.")
+pub(crate) fn loose_footer(from: &str, my_chat: &str) -> String {
+    format!("\n\n— Pacote de {from} pelo Handoff. Para responder, rode no terminal: {} pair {from} \"resumo curto\" \"sua mensagem\" --chat \"{my_chat}\" (abre uma conversa). Não use SendMessage: este remetente é temporário.", cli())
 }
 pub(crate) const AUTO_FOOTER: &str = "\n\n— Aviso automático do Handoff: não responda a este remetente.";
 
