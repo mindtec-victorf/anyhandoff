@@ -13,7 +13,11 @@ const PILL_SECS: f64 = 2.5;
 pub enum TrayState { Out, Idle, Live, Mail, Ink }
 
 #[derive(Clone, Debug, PartialEq)]
+/// Hosting this network's relay from the tray (Configurações → Relay desta rede).
+pub enum HostState { Off, Starting, On { url: String }, Failed(String) }
+
 /// A send waiting for its recipient (files and note), kept while the contact list is open.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Draft { pub files: Vec<String>, pub note: String }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +52,7 @@ pub enum Screen {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    SetHost(bool), HostUp(String), HostFailed(String),
     TrayClick, TrayRightClick, MenuContacts, SendTo(String), ChooseContact, ContactQuery(String), ContactMove(i32), ContactPick(usize), Back, DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
@@ -87,6 +92,8 @@ pub struct Ui {
     pub up: bool,
     /// The user's colour (`HUES`).
     pub hue: f32,
+    /// Whether this PC hosts the relay.
+    pub host: HostState,
     /// When a blur last closed a box: the tray click that caused it must not reopen it.
     blurred_at: Option<f64>,
     queue: VecDeque<Request>,
@@ -96,7 +103,7 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, blurred_at: None, queue: VecDeque::new(), sending: None }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, queue: VecDeque::new(), sending: None }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -261,6 +268,9 @@ impl Ui {
                 if matches!(self.screen, Screen::Menu | Screen::Panel { .. } | Screen::Contacts { .. } | Screen::Settings) { self.screen = Screen::Hidden; self.blurred_at = Some(now) }
                 vec![]
             }
+            Action::SetHost(on) => { self.host = if on { HostState::Starting } else { HostState::Off }; vec![] }
+            Action::HostUp(url) => { self.host = HostState::On { url }; vec![] }
+            Action::HostFailed(why) => { self.host = HostState::Failed(why); vec![] }
             Action::SetHue(h) => { self.hue = h; vec![] }
             Action::Hover(on) => { if let Screen::Incoming { hover, .. } = &mut self.screen { *hover = on; } vec![] }
             Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
@@ -758,5 +768,18 @@ mod tests {
         // with the recipient known, the send goes straight out
         u.act(Action::Note("oi".into()), 1.2);
         assert_eq!(u.act(Action::ChooseContact, 1.3), vec![LocalReq::SendLoose { to: "ana@m.com".into(), message: "oi".into(), files: vec![] }]);
+    }
+
+    #[test]
+    fn a_busy_port_is_said_plainly() {
+        let mut u = online();
+        u.act(Action::SetHost(true), 1.0);
+        assert_eq!(u.host, HostState::Starting);
+        u.act(Action::HostFailed("A porta 8787 já está em uso".into()), 1.1);
+        assert!(matches!(&u.host, HostState::Failed(m) if m.contains("8787")));
+        u.act(Action::HostUp("http://192.168.15.14:8787".into()), 1.2);
+        assert_eq!(u.host, HostState::On { url: "http://192.168.15.14:8787".into() });
+        u.act(Action::SetHost(false), 1.3);
+        assert_eq!(u.host, HostState::Off);
     }
 }
