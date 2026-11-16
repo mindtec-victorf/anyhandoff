@@ -1,4 +1,6 @@
 //! handoff-tray: the Windows tray face of Handoff. HANDOFF_LOCAL (ws://127.0.0.1:8788/local), HANDOFF_DIR.
+// no console window: closing a console would kill the app
+#![windows_subsystem = "windows"]
 use std::sync::mpsc as std_mpsc;
 
 use handoff_tray::{H, State, W, link, poll, shell_thread, views};
