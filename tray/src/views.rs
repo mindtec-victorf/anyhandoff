@@ -19,8 +19,10 @@ fn red() -> Color { c("#FF6961") }
 pub fn boxed(s: &State, child: El) -> El {
     let screen = &s.ui.screen;
     let (w, h) = box_size(screen, matches!(screen, Screen::Incoming { hover: true, .. }));
-    let pad = if matches!(screen, Screen::Pill { .. }) { 0.0 } else { 20.0 };
-    let mut b = col().key("box").w(w).radius(box_radius(screen)).fill(Color::BLACK).padding(pad).gap(10.0).child(child);
+    let pad = match screen { Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, _ => 20.0 };
+    // the menu is the prototype's dark grey sheet; every other box is pure black
+    let fill = if matches!(screen, Screen::Menu) { c("#242426").alpha(0.94) } else { Color::BLACK };
+    let mut b = col().key("box").w(w).radius(box_radius(screen)).fill(fill).padding(pad).gap(10.0).child(child);
     if let Some(h) = h { b = b.h(h) }
     if matches!(screen, Screen::Incoming { .. }) { b = b.on_hover_change(|s: &mut State, inside, _| s.act(Action::Hover(inside))) }
     col().w_full().h_full().padding(6.0).justify_end().items_center().motion(SPRING).child(b)
@@ -30,6 +32,9 @@ pub fn boxed(s: &State, child: El) -> El {
 fn title(t: impl Into<String>) -> El { text(t.into()).font(type_::TITLE).color(Color::WHITE).wrap() }
 fn small(t: impl Into<String>) -> El { text(t.into()).font(type_::LABEL).color(grey()).wrap() }
 fn line(t: impl Into<String>, font: rune::TextStyle, color: Color) -> El { text(t.into()).font(font).color(color).truncate().shrink() }
+
+/// A text field's well, as the prototype's: a faint rounded fill around the input.
+fn field(input: El) -> El { el().w_full().radius(14.0).fill(Color::WHITE.alpha(0.06)).px(12.0).py(10.0).child(input) }
 
 fn button(key: &str, label: &str, primary: bool) -> El {
     el().key(key).h(36.0).px(16.0).radius(18.0).fill(if primary { blue() } else { Color::WHITE.alpha(0.1) }).center()
@@ -86,7 +91,7 @@ fn incoming(s: &State, req: &Request, deadline: Option<f64>) -> El {
         .child(el().key("orb").size(120.0, 120.0).pixels(&s.fx.orb_px))
         .child(title(format!("{} quer se conectar", local_part(&req.from))).align(Align::Center).max_lines(2).mt(14.0))
         .child(text(req.summary.clone()).font(type_::BODY).color(grey()).wrap().align(Align::Center).max_lines(2).mt(6.0))
-        .child(line(format!("{}{}{}", req.from_chat, files, if req.from_mailbox { " · da caixa postal" } else { "" }), type_::LABEL, grey()).mt(12.0));
+        .child(line(format!("{}{}{}", req.from_chat, files, if req.from_mailbox { " · da caixa postal" } else { "" }), type_::LABEL, c("#EBEBF5").alpha(0.34)).mt(12.0));
     // as in the prototype, the buttons show while the pointer is over the box
     if !hover { return boxed(s, b) }
     b = b.child(el().grow(1.0));
@@ -198,13 +203,15 @@ fn compose(s: &State, files: &[String], error: Option<&str>) -> El {
             .child(text(if fav { "★" } else { "☆" }).key(&format!("fav-{i}")).color(if fav { c("#FFD60A") } else { grey() })
                 .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone())))));
     }
-    let mut b = col().gap(8.0).items_center().child(drop).child(hint)
-        .child(text_input(&s.note, type_::BODY).key("note").color(Color::WHITE).placeholder("O que você quer passar adiante?", grey())
-            .on_edit(|s: &mut State| &mut s.note).on_input_change(|s: &mut State, _| { let n = s.note.text.clone(); s.act(Action::Note(n)) }))
-        .child(text_input(&s.to, type_::BODY).key("to").single_line().color(Color::WHITE).placeholder("Para: e-mail", grey())
-            .on_edit(|s: &mut State| &mut s.to).on_input_change(|s: &mut State, _| { let t = s.to.text.clone(); s.act(Action::To(t)) }))
-        .child(sugs)
-        .child(button("send", "Enviar", true).on_press(|s: &mut State| s.act(Action::Send)));
+    // the hole and its hint are centred; the fields and the button take the box's width
+    let mut b = col().gap(8.0)
+        .child(col().w_full().items_center().gap(4.0).child(drop).child(hint))
+        .child(field(text_input(&s.note, type_::BODY).key("note").w_full().h(40.0).color(Color::WHITE).placeholder("O que você quer passar adiante?", grey())
+            .on_edit(|s: &mut State| &mut s.note).on_input_change(|s: &mut State, _| { let n = s.note.text.clone(); s.act(Action::Note(n)) })))
+        .child(field(text_input(&s.to, type_::BODY).key("to").w_full().single_line().color(Color::WHITE).placeholder("Para: e-mail", grey())
+            .on_edit(|s: &mut State| &mut s.to).on_input_change(|s: &mut State, _| { let t = s.to.text.clone(); s.act(Action::To(t)) })))
+        .child(sugs.w_full())
+        .child(button("send", "Enviar", true).w_full().on_press(|s: &mut State| s.act(Action::Send)));
     if let Some(e) = error { b = b.child(text(e.to_string()).key("compose-error").font(type_::LABEL).color(red())); }
     boxed(s, b)
 }
@@ -228,17 +235,18 @@ fn settings(s: &State) -> El {
 
 /// The right-click menu: one row per item, as the prototype's.
 fn menu(s: &State) -> El {
-    let item = |key: &str, label: &str, a: Action| row().key(key).h(32.0).px(10.0).radius(8.0).center_y()
-        .child(text(label.to_string()).font(type_::BODY).color(Color::WHITE))
+    let item = |key: &str, label: &str, color: Color, a: Action| row().key(key).h(32.0).px(10.0).radius(8.0).center_y()
+        .child(text(label.to_string()).font(type_::BODY).color(color))
         .on_press(move |s: &mut State| s.act(a.clone()));
-    let items = if s.ui.email.is_some() {
-        col().gap(2.0)
-            .child(item("menu-send", "Novo envio", Action::MenuNewSend))
-            .child(item("menu-contacts", "Contatos", Action::MenuContacts))
-            .child(item("menu-settings", "Configurações", Action::MenuSettings))
-            .child(item("menu-out", "Sair", Action::MenuSignOut))
-    } else {
-        col().child(item("menu-in", "Entrar", Action::MenuSignIn))
+    let items = match &s.ui.email {
+        Some(email) => col().gap(2.0)
+            .child(line(email.clone(), type_::LABEL, c("#EBEBF5").alpha(0.45)).px(10.0).py(6.0))
+            .child(item("menu-send", "Novo envio", Color::WHITE, Action::MenuNewSend))
+            .child(item("menu-contacts", "Contatos", Color::WHITE, Action::MenuContacts))
+            .child(item("menu-settings", "Configurações", Color::WHITE, Action::MenuSettings))
+            .child(el().w_full().h(0.5).mx(10.0).fill(Color::WHITE.alpha(0.12)))
+            .child(item("menu-out", "Sair", red(), Action::MenuSignOut)),
+        None => col().child(item("menu-in", "Entrar", Color::WHITE, Action::MenuSignIn)),
     };
     boxed(s, items)
 }
