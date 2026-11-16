@@ -198,3 +198,18 @@ fn a_forgotten_send_stops_animating() {
     s.act(trayui::ui::Action::AddFiles(vec!["C:/a.png".into()]));
     assert!(s.animating(), "a file still falling keeps it moving");
 }
+
+#[test]
+fn the_taskbar_taking_focus_right_after_opening_does_not_close_the_box() {
+    use trayui::ui::{Action, Screen};
+    let (mut s, _rx) = signed_in();
+    s.act(Action::TrayClick);
+    assert!(matches!(s.ui.screen, Screen::Panel { .. }));
+    let opened = s.now();
+    // Explorer takes the focus back ~50 ms after the click: the box keeps itself open and asks for focus again
+    assert!(s.focus_changed(false, opened + 0.05), "asks to refocus");
+    assert!(matches!(s.ui.screen, Screen::Panel { .. }));
+    // a real click elsewhere, later, closes it
+    assert!(!s.focus_changed(false, opened + 2.0));
+    assert!(matches!(s.ui.screen, Screen::Hidden));
+}
