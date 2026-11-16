@@ -23,6 +23,11 @@ Capped 2048 2 @('build', '--release', '-p', 'relay', '-p', 'daemon', '-p', 'cli'
 New-Item -ItemType Directory -Force dist | Out-Null
 & .\scripts\rune-fork.ps1 -Source $(if (Test-Path "$env:USERPROFILE\dev\agent-handoff\rune\.git") { "$env:USERPROFILE\dev\agent-handoff\rune" } else { "https://github.com/anomalyco/rune" })
 Capped 3584 1 @('build', '--release', '--manifest-path', 'tray\Cargo.toml')
-"relay","handoffd","handoff","handoff-mcp" | ForEach-Object { Copy-Item "target\release\$_.exe" dist\ -Force }
-Copy-Item tray\target\release\handoff-tray.exe dist\ -Force
+# a program still running (the relay, the tray) can't be replaced: say so and keep going
+function Put([string]$From) {
+  try { Copy-Item $From dist\ -Force -ErrorAction Stop }
+  catch { Write-Warning "$(Split-Path $From -Leaf) está em uso: ficou a versão anterior em dist (feche o programa e rode de novo)" }
+}
+"relay","handoffd","handoff","handoff-mcp" | ForEach-Object { Put "target\release\$_.exe" }
+Put tray\target\release\handoff-tray.exe
 Write-Host "Pronto: $Destino\dist (relay.exe e handoff-tray.exe são seus; handoffd.exe, handoff.exe, handoff-mcp.exe e handoff-tray.exe vão para o seu amigo)"
