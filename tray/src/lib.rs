@@ -71,6 +71,43 @@ fn goal(state: &proto::msg::PairState) -> ThreadGoal {
 
 fn files_in(screen: &Screen) -> usize { if let Screen::Compose { files, .. } = screen { files.len() } else { 0 } }
 
+/// A file drag is heading for the dot: the button held 200 ms or more, the cursor moved 12 points
+/// or more, and it is within 90 points of the icon's centre. Physical pixels, `scale` the display's.
+pub fn drag_near(icon: (i32, i32, i32, i32), cursor: (i32, i32), held_ms: u64, moved_px: i32, scale: f64) -> bool {
+    let (cx, cy) = (icon.0 + icon.2 / 2, icon.1 + icon.3 / 2);
+    let d = ((cursor.0 - cx) as f64).hypot((cursor.1 - cy) as f64);
+    held_ms >= 200 && moved_px as f64 >= 12.0 * scale && d <= 90.0 * scale
+}
+
+/// The drop zone: a small window that appears over the dot only while a drag heads there, so
+/// files dropped on the dot land in the black hole (spec §10 risk 6). Its state only forwards.
+#[derive(Default)]
+pub struct DropZone { pub main: Option<AppHandle<State>> }
+/// The zone's size in points.
+pub const ZONE: f32 = 56.0;
+
+pub fn drop_view(_z: &DropZone, _cx: &mut rune::Cx<DropZone>) -> rune::El {
+    // almost invisible: Windows only routes a drag to a window it can see
+    rune::el().w_full().h_full().radius(ZONE / 2.0).fill(rune::Color::BLACK.alpha(0.02))
+        .on_drop_hover(|z: &mut DropZone, over: bool, _| { if let Some(m) = &z.main { m.update(move |s, tx| { s.act(Action::DropHover(over)); tx.animated(); tx.motion(SPRING); }) } })
+        .on_drop_files(|z: &mut DropZone, files: &[PathBuf], _| {
+            let paths: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+            if let Some(m) = &z.main { m.update(move |s, tx| { s.act(Action::DropFiles(paths)); tx.animated(); tx.motion(SPRING); }) }
+        })
+}
+
+/// Pressed mouse button and cursor, read from Windows (the drag watch).
+#[cfg(windows)]
+fn mouse() -> (bool, (i32, i32)) {
+    use windows_sys::Win32::{Foundation::POINT, UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON}, UI::WindowsAndMessaging::GetCursorPos};
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: plain reads of the input state into a local.
+    let down = unsafe { GetCursorPos(&mut p); (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 };
+    (down, (p.x, p.y))
+}
+#[cfg(not(windows))]
+fn mouse() -> (bool, (i32, i32)) { (false, (0, 0)) }
+
 /// The primary display (scale, x, y, width, height in physical pixels), set once at start.
 pub static SCREEN: std::sync::OnceLock<(f64, (i32, i32, u32, u32))> = std::sync::OnceLock::new();
 
@@ -104,6 +141,7 @@ impl State {
     }
 
     pub fn act(&mut self, a: Action) {
+        if let Action::DropHover(over) = &a { self.fx.hole.set_over(*over) }
         let before = files_in(&self.ui.screen);
         let r = self.ui.act(a, self.t);
         // each file that lands in the send falls into the black hole
@@ -217,22 +255,46 @@ pub fn on_key(s: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 /// Owns the tray icon (Rune only changes an icon by making the tray again) and the box's visibility.
-pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>) {
+pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zone: AppHandle<DropZone>) {
     std::thread::spawn(move || {
         let mut tray: Option<Tray> = None;
         let mut shown: Option<Shell> = None;
         let start = std::time::Instant::now();
         let icon = |sh: Shell| { let (w, h, px) = tray_icon(sh.tray, sh.hue, start.elapsed().as_secs_f64()); TrayIcon::rgba(w, h, px) };
+        // the drag watch: where and when the button went down, whether the zone is up, when the button rose
+        let (mut press, mut zone_up, mut released): (Option<(std::time::Instant, (i32, i32))>, bool, Option<std::time::Instant>) = (None, false, None);
         loop {
+            if let (Some(t), Some(&(scale, _))) = (&tray, SCREEN.get()) {
+                let (down, at) = mouse();
+                if down {
+                    released = None;
+                    let (since, from) = *press.get_or_insert((std::time::Instant::now(), at));
+                    let moved = ((at.0 - from.0) as f64).hypot((at.1 - from.1) as f64) as i32;
+                    if !zone_up && let Some(r) = t.icon_rect() && drag_near(r, at, since.elapsed().as_millis() as u64, moved, scale) {
+                        let side = (ZONE as f64 * scale).round() as i32;
+                        zone.set_position((r.0 + r.2 / 2 - side / 2, r.1 + r.3 / 2 - side / 2));
+                        zone.open();
+                        zone_up = true;
+                    }
+                } else {
+                    press = None;
+                    // the drop arrives as the button rises: give it a moment before the zone goes
+                    if zone_up && released.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_millis(600) {
+                        zone.close();
+                        zone_up = false;
+                        released = None;
+                    }
+                }
+            }
             // a living dot (breathing, blinking, shimmering) gets a new frame 15 times a second
+            // a living dot (breathing, blinking, shimmering) gets a new frame 15 times a second; the
+            // drag watch looks 10 times a second otherwise
             let alive = shown.is_some_and(|p| matches!(p.tray, TrayState::Live | TrayState::Mail | TrayState::Ink));
-            let next = if alive {
-                match rx.recv_timeout(Duration::from_millis(66)) { Ok(sh) => Some(sh), Err(std_mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return }
-            } else {
-                match rx.recv() { Ok(sh) => Some(sh), Err(_) => return }
+            let next = match rx.recv_timeout(Duration::from_millis(if alive || zone_up { 66 } else { 100 })) {
+                Ok(sh) => Some(sh), Err(std_mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return,
             };
             let Some(mut sh) = next else {
-                if let (Some(t), Some(sh)) = (&tray, shown) { t.set_icon(icon(sh)) }
+                if alive && let (Some(t), Some(sh)) = (&tray, shown) { t.set_icon(icon(sh)) }
                 continue;
             };
             while let Ok(newer) = rx.try_recv() { sh = newer; }

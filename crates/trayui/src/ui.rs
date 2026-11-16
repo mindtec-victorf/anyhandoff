@@ -43,7 +43,7 @@ pub enum Screen {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    TrayClick, TrayRightClick, MenuContacts, SendTo(String), Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
+    TrayClick, TrayRightClick, MenuContacts, SendTo(String), DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
 }
@@ -199,7 +199,21 @@ impl Ui {
             }
             Action::MenuContacts => { if !self.busy_with_request() { self.screen = Screen::Contacts { query: String::new() } } vec![] }
             Action::SendTo(to) => {
-                if !self.busy_with_request() { self.screen = Screen::Compose { files: vec![], note: String::new(), to, error: None } }
+                if !self.busy_with_request() { self.compose_screen(to) }
+                vec![]
+            }
+            Action::DropHover(true) | Action::DropFiles(_) if self.busy_with_request() => vec![],
+            Action::DropHover(over) => {
+                if over && !matches!(self.screen, Screen::Compose { .. }) { self.compose_screen(String::new()) }
+                vec![]
+            }
+            Action::DropFiles(paths) => {
+                if !matches!(self.screen, Screen::Compose { .. }) { self.compose_screen(String::new()) }
+                self.act(Action::AddFiles(paths), now)
+            }
+            // clicking elsewhere closes what is only browsed; a request, a send or a login stays
+            Action::Blur => {
+                if matches!(self.screen, Screen::Menu | Screen::Panel { .. } | Screen::Contacts { .. } | Screen::Settings) { self.screen = Screen::Hidden }
                 vec![]
             }
             Action::SetHue(h) => { self.hue = h; vec![] }
@@ -257,6 +271,8 @@ impl Ui {
             Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
         }
     }
+
+    fn compose_screen(&mut self, to: String) { self.screen = Screen::Compose { files: vec![], note: String::new(), to, error: None } }
 
     fn login_screen(&mut self) { self.screen = Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: None }; }
 
@@ -585,5 +601,31 @@ mod tests {
         u.act(Action::TrayRightClick, 1.0);
         u.act(Action::TrayRightClick, 1.1);
         assert!(matches!(u.screen, Screen::Hidden));
+    }
+
+    #[test] fn dragging_over_opens_the_hole() {
+        let mut u = online();
+        u.act(Action::DropHover(true), 1.0);
+        assert!(matches!(u.screen, Screen::Compose { .. }));
+    }
+    #[test] fn dropping_many_files_adds_each_once() {
+        let mut u = online();
+        u.act(Action::DropFiles(vec!["C:/a.png".into(), "C:/b.md".into(), "C:/a.png".into()]), 1.0);
+        assert!(matches!(&u.screen, Screen::Compose { files, .. } if files == &vec!["C:/a.png".to_string(), "C:/b.md".to_string()]));
+    }
+    #[test] fn a_drop_never_covers_a_request() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::DropFiles(vec!["C:/a.png".into()]), 1.1);
+        assert!(matches!(u.screen, Screen::Incoming { .. }));
+    }
+    #[test] fn losing_focus_closes_menus_but_never_a_request() {
+        let mut u = online();
+        u.act(Action::TrayRightClick, 1.0);
+        u.act(Action::Blur, 1.1);
+        assert!(matches!(u.screen, Screen::Hidden));
+        u.on_event(incoming("p1", Kind::Loose), 1.2);
+        u.act(Action::Blur, 1.3);
+        assert!(matches!(u.screen, Screen::Incoming { .. }));
     }
 }

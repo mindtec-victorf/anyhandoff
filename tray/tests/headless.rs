@@ -171,3 +171,14 @@ fn every_screen_keeps_its_text_inside_the_box() {
     }
     assert!(breaks.is_empty(), "{} layout breaks:\n{}", breaks.len(), breaks.join("\n"));
 }
+
+#[test]
+fn a_drag_near_the_dot_wakes_the_drop_zone() {
+    use handoff_tray::drag_near;
+    let icon = (1688, 1168, 32, 32); // centre 1704, 1184
+    assert!(drag_near(icon, (1700, 1150), 300, 40, 1.0), "held, moving, close");
+    assert!(!drag_near(icon, (1700, 1150), 120, 40, 1.0), "a click is not a drag");
+    assert!(!drag_near(icon, (1700, 1150), 300, 3, 1.0), "held still is not a drag");
+    assert!(!drag_near(icon, (1500, 1000), 300, 40, 1.0), "too far from the dot");
+    assert!(drag_near(icon, (1704 - 120, 1184), 300, 40, 1.5), "the reach grows with the scale");
+}
