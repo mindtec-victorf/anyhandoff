@@ -55,3 +55,25 @@ fn login_screen_shows_the_error() {
     rt.frame(1.0 / 60.0);
     assert!(rt.find("login-error").is_some());
 }
+
+#[test]
+fn text_fields_start_empty_each_time() {
+    use trayui::ui::Action;
+    let (mut s, _rx) = signed_in();
+    s.act(Action::MenuNewSend);
+    s.to = rune::TextEdit::new("bob@m.com");
+    s.act(Action::To("bob@m.com".into()));
+    s.act(Action::Note("veja".into()));
+    s.act(Action::Send);
+    s.act(Action::MenuNewSend);
+    assert_eq!(s.to.text, "", "the second send must not show the last address");
+    // the chat search box of one request does not leak into the next
+    s.ui.on_event(LocalEvent::Incoming { pkg: "p1".into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind: Kind::Loose, summary: "Oi".into(), files: 0, from_mailbox: false }, 0.0);
+    s.ui.on_event(LocalEvent::Incoming { pkg: "p2".into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind: Kind::Loose, summary: "Oi".into(), files: 0, from_mailbox: false }, 0.0);
+    s.act(Action::Accept);
+    s.query = rune::TextEdit::new("zzz");
+    s.ui.on_event(LocalEvent::Chats { chats: vec![LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false }] }, 0.0);
+    s.act(Action::Pick(0));
+    s.act(Action::Accept);
+    assert_eq!(s.query.text, "");
+}
