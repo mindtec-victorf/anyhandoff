@@ -72,7 +72,7 @@ impl Gate {
     /// A request that failed after "Request sent": the chat that asked hears it from Handoff.
     pub(crate) fn tell_origin(&mut self, pkg: &str, why: String) -> Vec<Action> {
         match self.origin.remove(pkg) {
-            Some((chat, peer)) => vec![Action::Deliver { pkg: None, sender: "Handoff".into(), chat, text: format!("O pedido para {peer} não foi enviado: {why}.") }],
+            Some((chat, peer)) => vec![Action::Deliver { pkg: None, sender: "Handoff".into(), chat, text: format!("O pedido para {peer} não foi enviado: {why}.{}", super::AUTO_FOOTER) }],
             None => vec![],
         }
     }
@@ -108,7 +108,7 @@ impl Gate {
         }
         if let (Some(text), Some((chat, _))) = (final_text, self.origin.get(&pkg).cloned()) {
             self.origin.remove(&pkg);
-            out.push(Action::Deliver { pkg: None, sender: "Handoff".into(), chat, text });
+            out.push(Action::Deliver { pkg: None, sender: "Handoff".into(), chat, text: format!("{text}{}", super::AUTO_FOOTER) });
         }
         out
     }
@@ -216,5 +216,15 @@ mod tests {
         let out = g.on_relay(ServerMsg::Welcome { email: "v@m.com".into(), conns: vec![] });
         assert!(out.contains(&Action::Relay(ClientMsg::PubkeyOf { email: "c@m.com".into() })), "{out:?}");
         assert!(out.contains(&Action::Relay(ClientMsg::SetStatus { status: Status::Dnd })));
+    }
+
+    #[test]
+    fn handoff_notices_say_they_need_no_answer() {
+        let (_d, mut g) = gate();
+        g.on_local(pair(vec![]));
+        let out = with_key(&mut g, &KeyPair::generate());
+        let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!() };
+        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Failed { reason: FailReason::Offline, in_mailbox: false } });
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { text, .. } if text.contains("não responda"))), "{out:?}");
     }
 }

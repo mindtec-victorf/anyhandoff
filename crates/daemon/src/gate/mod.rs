@@ -12,6 +12,16 @@ use crate::store::{DaemonState, DaemonStore};
 /// Prefix of Handoff's own notices between daemons; a notice is never answered with another notice.
 pub const NOTICE: &str = "⚠ [Handoff] ";
 
+/// Every delivery comes from a short-lived `claude -p`: the chat must learn how to answer, or it will
+/// SendMessage back to a sender that no longer exists.
+pub(crate) fn reply_footer(peer: &str, conn: &str) -> String {
+    format!("\n\n— Mensagem de {peer} pelo Handoff. Para responder, use a ferramenta handoff_say com conn={conn}. Não use SendMessage: este remetente é temporário e não recebe respostas.")
+}
+pub(crate) fn loose_footer(from: &str) -> String {
+    format!("\n\n— Pacote de {from} pelo Handoff. Para responder, use a ferramenta handoff_pair com to_email={from} (abre uma conversa). Não use SendMessage: este remetente é temporário.")
+}
+pub(crate) const AUTO_FOOTER: &str = "\n\n— Aviso automático do Handoff: não responda a este remetente.";
+
 mod receive;
 mod send;
 mod talk;

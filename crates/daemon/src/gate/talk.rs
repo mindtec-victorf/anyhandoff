@@ -40,6 +40,7 @@ impl Gate {
             return self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora.", super::NOTICE, link.my_chat));
         }
         let (_, peer_chat) = self.peer_of(&link.conn);
+        let text = format!("{text}{}", super::reply_footer(&from, &conn));
         vec![Action::Deliver { pkg: None, sender: sender_name(&from, &peer_chat), chat: link.my_chat, text }]
     }
 
@@ -48,7 +49,7 @@ impl Gate {
         self.state.conns.retain(|l| l.conn.id != conn);
         self.store.set_state(&self.state);
         let (peer, peer_chat) = self.peer_of(&link.conn);
-        vec![Action::Ui(self.state_event()), Action::Deliver { pkg: None, sender: "Handoff".into(), chat: link.my_chat, text: format!("A conexão com {peer} ({peer_chat}) foi encerrada.") }]
+        vec![Action::Ui(self.state_event()), Action::Deliver { pkg: None, sender: "Handoff".into(), chat: link.my_chat, text: format!("A conexão com {peer} ({peer_chat}) foi encerrada.{}", super::AUTO_FOOTER) }]
     }
 
     pub(crate) fn welcome(&mut self, email: String, conns: Vec<Conn>) -> Vec<Action> {
@@ -98,7 +99,11 @@ mod tests {
     fn peer_text_is_delivered_under_the_peer_name() {
         let (_d, mut g, _peer) = linked();
         let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"Sim, fixo").unwrap() });
-        assert_eq!(out, vec![Action::Deliver { pkg: None, sender: "c: Telas do FA".into(), chat: "Docs FA".into(), text: "Sim, fixo".into() }]);
+        let [Action::Deliver { pkg: None, sender, chat, text }] = &out[..] else { panic!("{out:?}") };
+        assert_eq!((sender.as_str(), chat.as_str()), ("c: Telas do FA", "Docs FA"));
+        assert!(text.starts_with("Sim, fixo"));
+        // the sender is a short-lived courier: the chat must answer through the connection
+        assert!(text.contains("handoff_say") && text.contains("conn=k1") && text.contains("SendMessage"), "{text}");
     }
 
     #[test]

@@ -54,7 +54,10 @@ impl Gate {
             text.push_str("\n\nArquivos:");
             for p in &r.paths { text.push_str(&format!("\n- {}", p.display())); }
         }
-        if let Some(c) = conn { text.push_str(&format!("\n\nConexão {0}. Para responder, use handoff_say com conn={0}.", c.id)); }
+        match conn {
+            Some(c) => text.push_str(&super::reply_footer(&r.from, &c.id)),
+            None => text.push_str(&super::loose_footer(&r.from)),
+        }
         vec![Action::Deliver { pkg: Some(pkg.into()), sender: sender_name(&r.from, &r.from_chat), chat: chat.into(), text }]
     }
 
@@ -171,5 +174,14 @@ mod tests {
         let (_d, mut g) = gate();
         let out = g.on_delivery(None, "Docs FA".into(), Err("boom".into()));
         assert_eq!(out, vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: "Docs FA: boom".into() })]);
+    }
+
+    #[test]
+    fn a_loose_package_says_how_to_answer() {
+        let (_d, mut g) = gate();
+        g.on_relay(incoming(&g, "p1", Kind::Loose));
+        let out = g.on_local(LocalReq::Accept { pkg: "p1".into(), chat: "Docs FA".into() });
+        let [Action::Deliver { text, .. }] = &out[..] else { panic!("{out:?}") };
+        assert!(text.contains("handoff_pair") && text.contains("c@m.com"), "{text}");
     }
 }
