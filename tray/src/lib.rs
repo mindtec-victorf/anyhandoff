@@ -7,7 +7,7 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use local::LocalReq;
-use rune::{AppHandle, Pixels, Spring, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, TextEdit, Tx};
+use rune::{AppHandle, Pixels, Spring, Tray, TrayEvent, TrayIcon, TraySpec, TextEdit, Tx};
 use tokio::sync::mpsc;
 use trayui::contacts::Contacts;
 use trayui::settings::Settings;
@@ -196,24 +196,24 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.animating() { tx.wake_after(Duration::from_millis(16)); true } else { false }
 }
 
-fn menu(signed_in: bool) -> Vec<TrayItem> {
-    if signed_in {
-        vec![TrayItem::action("send", "Novo envio"), TrayItem::action("settings", "Configurações"), TrayItem::action("out", "Sair")]
-    } else {
-        vec![TrayItem::action("in", "Entrar")]
-    }
-}
-
+/// No native menu: with none, the patched Rune reports the right click (`Secondary`) and the
+/// app shows its own menu (spec §6).
 fn make_tray(sh: Shell, handle: AppHandle<State>) -> Option<Tray> {
     let (w, h, px) = tray_icon(sh.tray, sh.hue, 0.0);
-    Tray::new(TraySpec::new("handoff", "Handoff", TrayIcon::rgba(w, h, px)).tooltip("Handoff").menu(menu(sh.signed_in)), move |ev| {
+    Tray::new(TraySpec::new("handoff", "Handoff", TrayIcon::rgba(w, h, px)).tooltip("Handoff"), move |ev| {
         let a = match ev {
             TrayEvent::Activate { .. } => Action::TrayClick,
-            TrayEvent::Menu(id) => match id.as_str() { "send" => Action::MenuNewSend, "settings" => Action::MenuSettings, "out" => Action::MenuSignOut, _ => Action::MenuSignIn },
+            TrayEvent::Secondary { .. } => Action::TrayRightClick,
             _ => return,
         };
-        handle.update(move |s, _| s.act(a));
+        handle.update(move |s, tx| { s.act(a); tx.animated(); tx.motion(SPRING); });
     }).ok()
+}
+
+/// Esc closes whatever box is open (a request is never dismissed by a stray key).
+pub fn on_key(s: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+    if ev.key == rune::Key::Escape && !matches!(s.ui.screen, Screen::Hidden) { s.act(Action::Close); return true }
+    false
 }
 
 /// Owns the tray icon (Rune only changes an icon by making the tray again) and the box's visibility.

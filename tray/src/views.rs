@@ -67,6 +67,8 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Login { step, error, .. } => login(s, *step, error.as_deref()),
         Screen::Compose { files, error, .. } => compose(s, files, error.as_deref()),
         Screen::Settings => settings(s),
+        Screen::Menu => menu(s),
+        Screen::Contacts { query } => contacts(s, query),
         Screen::PinHint => boxed(s, col().gap(10.0)
             .child(title("Deixe a bolinha à vista"))
             .child(small("O Windows esconde ícones novos na setinha ^ da barra. Arraste a bolinha de lá para a barra: assim você vê quando alguém quer se conectar."))
@@ -220,4 +222,37 @@ fn settings(s: &State) -> El {
         .child(button("dnd", if on { "Não perturbe: ligado" } else { "Não perturbe: desligado" }, on).on_press(move |s: &mut State| s.act(Action::SetDnd(!on))))
         .child(button("signout", "Sair", false).on_press(|s: &mut State| s.act(Action::MenuSignOut)))
         .child(button("close", "Fechar", false).on_press(|s: &mut State| s.act(Action::Close))))
+}
+
+/// The right-click menu: one row per item, as the prototype's.
+fn menu(s: &State) -> El {
+    let item = |key: &str, label: &str, a: Action| row().key(key).h(32.0).px(10.0).radius(8.0).center_y()
+        .child(text(label.to_string()).font(type_::BODY).color(Color::WHITE))
+        .on_press(move |s: &mut State| s.act(a.clone()));
+    let items = if s.ui.email.is_some() {
+        col().gap(2.0)
+            .child(item("menu-send", "Novo envio", Action::MenuNewSend))
+            .child(item("menu-contacts", "Contatos", Action::MenuContacts))
+            .child(item("menu-settings", "Configurações", Action::MenuSettings))
+            .child(item("menu-out", "Sair", Action::MenuSignOut))
+    } else {
+        col().child(item("menu-in", "Entrar", Action::MenuSignIn))
+    };
+    boxed(s, items)
+}
+
+/// Favourites first, then recents; the star keeps someone at the top, a tap sends to them.
+fn contacts(s: &State, _query: &str) -> El {
+    let mut list = col().gap(2.0);
+    let all = s.ui.contacts.suggestions("");
+    if all.is_empty() { list = list.child(small("Ninguém ainda. Quem você enviar aparece aqui.")); }
+    for (i, (email, fav)) in all.into_iter().take(8).enumerate() {
+        let (send, star) = (email.clone(), email.clone());
+        list = list.child(row().key(&format!("contact-{i}")).h(32.0).px(8.0).gap(8.0).center_y()
+            .child(line(email.clone(), type_::BODY, Color::WHITE).grow(1.0))
+            .on_press(move |s: &mut State| s.act(Action::SendTo(send.clone())))
+            .child(text(if fav { "★" } else { "☆" }).key(&format!("star-{i}")).color(if fav { c("#FFD60A") } else { grey() })
+                .on_press(move |s: &mut State| s.act(Action::ToggleFav(star.clone())))));
+    }
+    boxed(s, col().gap(10.0).child(title("Contatos")).child(list))
 }

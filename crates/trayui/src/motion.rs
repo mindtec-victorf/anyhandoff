@@ -55,6 +55,7 @@ pub fn box_size(screen: &Screen, hover: bool) -> (f32, Option<f32>) {
         Screen::Calling { .. } => (272.0, Some(272.0)),
         // the pill hugs its text, as the prototype's does
         Screen::Pill { text, .. } => ((text.chars().count() as f32 * 7.5 + 56.0).clamp(120.0, 300.0), Some(34.0)),
+        Screen::Menu => (210.0, None),
         _ => (300.0, None),
     }
 }
@@ -66,6 +67,7 @@ pub fn box_radius(screen: &Screen) -> f32 {
         Screen::Incoming { .. } | Screen::Calling { .. } => 40.0,
         Screen::PickChat { .. } | Screen::Compose { .. } => 32.0,
         Screen::Pill { .. } => 17.0,
+        Screen::Menu => 14.0,
         _ => 30.0,
     }
 }
@@ -95,6 +97,8 @@ mod tests {
         assert_eq!(box_size(&Screen::Settings, false), (300.0, None));
         assert_eq!(box_radius(&incoming()), 40.0);
         assert_eq!(box_radius(&pill()), 17.0);
+        assert_eq!(box_size(&Screen::Menu, false), (210.0, None));
+        assert_eq!(box_radius(&Screen::Menu), 14.0);
     }
 
     #[test] fn mail_blinks_dot_dot_dash() {

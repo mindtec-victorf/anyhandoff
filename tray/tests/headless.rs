@@ -139,6 +139,8 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("compose", Screen::Compose { files: vec!["C:/Users/Alice/Documents/relatorio-final-do-chamado-3877857.pdf".into(), "C:/a/tela.png".into()], note: String::new(), to: String::new(), error: Some("Digite um e-mail válido".into()) }),
         ("settings", Screen::Settings),
         ("pin", Screen::PinHint),
+        ("menu", Screen::Menu),
+        ("contacts", Screen::Contacts { query: String::new() }),
     ];
     let mut breaks = vec![];
     for (name, screen) in screens {
@@ -149,6 +151,9 @@ fn every_screen_keeps_its_text_inside_the_box() {
         }
         s.ui.mailbox = vec![MailView { pkg: "m1".into(), from: "bob.henrique@ifsolucoes.com".into(), from_chat: long_chat.into(), summary: "Revisão das telas novas do portal antes da homologação".into(), kind: Kind::Loose, at_ms: 0 }];
         s.ui.mailbox_count = 1;
+        s.ui.contacts.used("bob.henrique.de.oliveira.santos@ifsolucoes.com");
+        s.ui.contacts.toggle_fav("bob.henrique.de.oliveira.santos@ifsolucoes.com");
+        s.ui.contacts.used("ana@ifsolucoes.com");
         s.ui.screen = screen;
         s.step_fx(0.0);
         let mut rt = runtime(s);

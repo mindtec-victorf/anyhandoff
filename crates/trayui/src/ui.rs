@@ -33,13 +33,17 @@ pub enum Screen {
     Settings,
     /// First start: how to keep the dot in sight (Windows hides new tray icons under "^").
     PinHint,
+    /// The right-click menu, in the app's style: Novo envio, Contatos, Configurações, Sair.
+    Menu,
+    /// Favourites first, then recents; a tap starts a send to them.
+    Contacts { query: String },
     Pill { text: String, until: f64 },
     Disconnected,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    TrayClick, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
+    TrayClick, TrayRightClick, MenuContacts, SendTo(String), Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
 }
@@ -187,6 +191,16 @@ impl Ui {
                 let mut out = vec![LocalReq::Accept { pkg, chat }];
                 out.extend(self.next());
                 out
+            }
+            Action::TrayRightClick => {
+                if self.busy_with_request() { return vec![] }
+                self.screen = if matches!(self.screen, Screen::Menu) { Screen::Hidden } else { Screen::Menu };
+                vec![]
+            }
+            Action::MenuContacts => { if !self.busy_with_request() { self.screen = Screen::Contacts { query: String::new() } } vec![] }
+            Action::SendTo(to) => {
+                if !self.busy_with_request() { self.screen = Screen::Compose { files: vec![], note: String::new(), to, error: None } }
+                vec![]
             }
             Action::SetHue(h) => { self.hue = h; vec![] }
             Action::Hover(on) => { if let Screen::Incoming { hover, .. } = &mut self.screen { *hover = on; } vec![] }
@@ -544,6 +558,32 @@ mod tests {
         u.screen = Screen::PinHint;
         assert_eq!(u.tray(), before, "the hint does not change the dot");
         u.act(Action::Close, 1.0);
+        assert!(matches!(u.screen, Screen::Hidden));
+    }
+
+    #[test] fn right_click_opens_the_app_menu() {
+        let mut u = online();
+        u.act(Action::TrayRightClick, 1.0);
+        assert!(matches!(u.screen, Screen::Menu));
+        u.act(Action::MenuContacts, 1.1);
+        assert!(matches!(u.screen, Screen::Contacts { .. }));
+    }
+    #[test] fn right_click_never_covers_a_request() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::TrayRightClick, 1.1);
+        assert!(matches!(u.screen, Screen::Incoming { .. }));
+    }
+    #[test] fn a_contact_starts_a_send_to_them() {
+        let mut u = online();
+        u.contacts.used("bob@m.com");
+        u.act(Action::SendTo("bob@m.com".into()), 1.0);
+        assert!(matches!(&u.screen, Screen::Compose { to, .. } if to == "bob@m.com"));
+    }
+    #[test] fn right_click_twice_closes_the_menu() {
+        let mut u = online();
+        u.act(Action::TrayRightClick, 1.0);
+        u.act(Action::TrayRightClick, 1.1);
         assert!(matches!(u.screen, Screen::Hidden));
     }
 }

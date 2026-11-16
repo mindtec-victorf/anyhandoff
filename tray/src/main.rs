@@ -3,11 +3,11 @@
 #![windows_subsystem = "windows"]
 use std::sync::mpsc as std_mpsc;
 
-use handoff_tray::{H, SCREEN, State, W, link, poll, shell_thread, views};
+use handoff_tray::{H, SCREEN, State, W, link, on_key, poll, shell_thread, views};
 use rune::{App, AppSpec, RunOptions, WindowOptions, WindowSpec};
 
 fn main() {
-    let spec = AppSpec { poll: Some(poll), min_size: Some((W, H)), ..AppSpec::new("Handoff", (W, H), State::new, views::view) };
+    let spec = AppSpec { poll: Some(poll), on_key: Some(on_key), min_size: Some((W, H)), ..AppSpec::new("Handoff", (W, H), State::new, views::view) };
     let app = App::new(spec).keep_running();
     let handle = app.handle();
     let (sh_tx, sh_rx) = std_mpsc::channel();
