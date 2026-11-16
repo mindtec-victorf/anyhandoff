@@ -1,4 +1,6 @@
 [workspace]
+# the patched Rune keeps its own workspace
+exclude = ["vendor"]
 
 [package]
 name = "handoff-tray"
