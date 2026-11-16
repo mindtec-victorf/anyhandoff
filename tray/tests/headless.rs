@@ -100,3 +100,16 @@ fn the_cloud_is_drawn_while_a_request_is_open() {
     s.step_fx(0.5);
     assert_eq!(s.fx.orb_px.size(), (240, 240));
 }
+
+#[test]
+fn the_box_sits_centred_above_the_tray_icon() {
+    // icon at x 1688..1720, y 1168 on a 1920×1200 display at 100 %: the 320×440 window centres on it
+    let (x, y) = handoff_tray::anchor((1688, 1168, 32, 32), 1.0, (0, 0, 1920, 1200));
+    assert_eq!((x, y), (1704 - 160, 1168 - 440 - 8));
+    // near the right edge it stays on screen
+    let (x, _) = handoff_tray::anchor((1900, 1168, 20, 32), 1.0, (0, 0, 1920, 1200));
+    assert_eq!(x, 1920 - 320 - 4);
+    // at 150 % the window is 480×660 physical pixels
+    let (x, y) = handoff_tray::anchor((1688, 1168, 32, 32), 1.5, (0, 0, 1920, 1200));
+    assert_eq!((x, y), (1704 - 240, 1168 - 660 - 12));
+}
