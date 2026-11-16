@@ -13,6 +13,10 @@ const PILL_SECS: f64 = 2.5;
 pub enum TrayState { Out, Idle, Live, Mail, Ink }
 
 #[derive(Clone, Debug, PartialEq)]
+/// A send waiting for its recipient (files and note), kept while the contact list is open.
+pub struct Draft { pub files: Vec<String>, pub note: String }
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Request { pub pkg: String, pub from: String, pub from_chat: String, pub summary: String, pub files: usize, pub from_mailbox: bool, pub kind: Kind }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,15 +39,16 @@ pub enum Screen {
     PinHint,
     /// The right-click menu, in the app's style: Novo envio, Contatos, Configurações, Sair.
     Menu,
-    /// Favourites first, then recents; a tap starts a send to them.
-    Contacts { query: String },
+    /// The prototype's contact list. With a `draft` it picks who a send goes to; without, it
+    /// browses (from the menu) and a pick starts a send to them. `sel` is the highlighted row.
+    Contacts { query: String, sel: usize, draft: Option<Draft> },
     Pill { text: String, until: f64 },
     Disconnected,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    TrayClick, TrayRightClick, MenuContacts, SendTo(String), DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
+    TrayClick, TrayRightClick, MenuContacts, SendTo(String), ChooseContact, ContactQuery(String), ContactMove(i32), ContactPick(usize), Back, DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
 }
@@ -204,7 +209,40 @@ impl Ui {
                 self.screen = if matches!(self.screen, Screen::Menu) { Screen::Hidden } else { Screen::Menu };
                 vec![]
             }
-            Action::MenuContacts => { if !self.busy_with_request() { self.screen = Screen::Contacts { query: String::new() } } vec![] }
+            Action::MenuContacts => { if !self.busy_with_request() { self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: None } } vec![] }
+            // step two of a send: who it goes to (straight out when the recipient is already known)
+            Action::ChooseContact => {
+                let Screen::Compose { files, note, to, error } = &mut self.screen else { return vec![] };
+                if files.is_empty() && note.trim().is_empty() { *error = Some("Arraste arquivos ou escreva".into()); return vec![] }
+                if !to.trim().is_empty() { return self.act(Action::Send, now) }
+                let draft = Draft { files: files.clone(), note: note.clone() };
+                self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: Some(draft) };
+                vec![]
+            }
+            Action::ContactQuery(q) => { if let Screen::Contacts { query, sel, .. } = &mut self.screen { *query = q; *sel = 0; } vec![] }
+            Action::ContactMove(d) => {
+                let Screen::Contacts { query, sel, .. } = &self.screen else { return vec![] };
+                let n = self.contacts.flat(query).len();
+                let to = (*sel as i64 + d as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
+                if let Screen::Contacts { sel, .. } = &mut self.screen { *sel = to }
+                vec![]
+            }
+            Action::ContactPick(i) => {
+                let Screen::Contacts { query, draft, .. } = &self.screen else { return vec![] };
+                let Some(row) = self.contacts.flat(query).into_iter().nth(i) else { return vec![] };
+                match draft.clone() {
+                    Some(d) => self.send_to(row.email, d.files, d.note, now),
+                    None => { self.compose_screen(row.email); vec![] }
+                }
+            }
+            Action::Back => {
+                self.screen = match std::mem::replace(&mut self.screen, Screen::Hidden) {
+                    Screen::Contacts { draft: Some(d), .. } => Screen::Compose { files: d.files, note: d.note, to: String::new(), error: None },
+                    Screen::Contacts { .. } => Screen::Hidden,
+                    other => other,
+                };
+                vec![]
+            }
             Action::SendTo(to) => {
                 if !self.busy_with_request() { self.compose_screen(to) }
                 vec![]
@@ -267,16 +305,21 @@ impl Ui {
                 let Screen::Compose { files, note, to, error } = &mut self.screen else { return vec![] };
                 if !valid_email(to) { *error = Some("Digite um e-mail válido".into()); return vec![]; }
                 if files.is_empty() && note.trim().is_empty() { *error = Some("Arraste arquivos ou escreva".into()); return vec![]; }
-                let to = to.trim().to_lowercase();
-                let req = LocalReq::SendLoose { to: to.clone(), message: note.clone(), files: files.clone() };
-                self.contacts.used(&to);
-                let name = to.split('@').next().unwrap_or(&to).to_string();
-                self.pill(format!("Enviando para {name}…"), now);
-                self.sending = Some(name);
-                vec![req]
+                let (to, files, note) = (to.clone(), files.clone(), note.clone());
+                self.send_to(to, files, note, now)
             }
             Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
         }
+    }
+
+    /// The send goes out; the box waits for the daemon's answer ("Enviando…" until `Sent`).
+    fn send_to(&mut self, to: String, files: Vec<String>, note: String, now: f64) -> Vec<LocalReq> {
+        let to = to.trim().to_lowercase();
+        self.contacts.used(&to);
+        let name = to.split('@').next().unwrap_or(&to).to_string();
+        self.pill(format!("Enviando para {name}…"), now);
+        self.sending = Some(name);
+        vec![LocalReq::SendLoose { to, message: note, files }]
     }
 
     fn compose_screen(&mut self, to: String) { self.screen = Screen::Compose { files: vec![], note: String::new(), to, error: None } }
@@ -652,5 +695,68 @@ mod tests {
         // a click well after a blur opens as usual
         u.act(Action::TrayClick, 5.0);
         assert!(matches!(u.screen, Screen::Panel { .. }));
+    }
+
+    fn with_contacts() -> Ui {
+        let mut u = online();
+        u.contacts.used("ana@m.com");
+        u.contacts.used("bob@m.com");
+        u
+    }
+
+    #[test]
+    fn a_send_has_two_steps_like_the_prototype() {
+        let mut u = with_contacts();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::Note("veja".into()), 1.1);
+        assert_eq!(u.act(Action::ChooseContact, 1.2), vec![]);
+        assert!(matches!(&u.screen, Screen::Contacts { draft: Some(d), .. } if d.note == "veja"));
+        // the list shows Recentes: bob (latest) then ana
+        let out = u.act(Action::ContactPick(0), 1.3);
+        assert_eq!(out, vec![LocalReq::SendLoose { to: "bob@m.com".into(), message: "veja".into(), files: vec![] }]);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Enviando para bob…"));
+    }
+
+    #[test]
+    fn choosing_a_contact_needs_something_to_send() {
+        let mut u = with_contacts();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::ChooseContact, 1.1);
+        assert!(matches!(&u.screen, Screen::Compose { error: Some(e), .. } if e == "Arraste arquivos ou escreva"));
+    }
+
+    #[test]
+    fn going_back_keeps_the_draft() {
+        let mut u = with_contacts();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::AddFiles(vec!["C:/a.png".into()]), 1.1);
+        u.act(Action::Note("veja".into()), 1.2);
+        u.act(Action::ChooseContact, 1.3);
+        u.act(Action::Back, 1.4);
+        assert!(matches!(&u.screen, Screen::Compose { files, note, .. } if files.len() == 1 && note == "veja"));
+    }
+
+    #[test]
+    fn arrows_move_the_selection_inside_the_list() {
+        let mut u = with_contacts();
+        u.act(Action::MenuContacts, 1.0);
+        u.act(Action::ContactMove(1), 1.1);
+        u.act(Action::ContactMove(1), 1.2);
+        assert!(matches!(u.screen, Screen::Contacts { sel: 1, .. }), "two rows: stops at the last");
+        u.act(Action::ContactMove(-5), 1.3);
+        assert!(matches!(u.screen, Screen::Contacts { sel: 0, .. }));
+        u.act(Action::ContactQuery("ana".into()), 1.4);
+        assert!(matches!(&u.screen, Screen::Contacts { query, sel: 0, .. } if query == "ana"));
+    }
+
+    #[test]
+    fn browsing_contacts_from_the_menu_starts_a_send_to_them() {
+        let mut u = with_contacts();
+        u.act(Action::MenuContacts, 1.0);
+        assert_eq!(u.act(Action::ContactPick(1), 1.1), vec![]);
+        assert!(matches!(&u.screen, Screen::Compose { to, .. } if to == "ana@m.com"));
+        // with the recipient known, the send goes straight out
+        u.act(Action::Note("oi".into()), 1.2);
+        assert_eq!(u.act(Action::ChooseContact, 1.3), vec![LocalReq::SendLoose { to: "ana@m.com".into(), message: "oi".into(), files: vec![] }]);
     }
 }
