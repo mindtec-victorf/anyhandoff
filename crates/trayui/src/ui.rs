@@ -66,11 +66,13 @@ pub struct Ui {
     pub contacts: Contacts,
     pub up: bool,
     queue: VecDeque<Request>,
+    /// Who the loose send in flight goes to, until the daemon answers.
+    sending: Option<String>,
 }
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, queue: VecDeque::new() }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, queue: VecDeque::new(), sending: None }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -94,6 +96,9 @@ impl Ui {
     }
 
     pub(crate) fn pill(&mut self, text: impl Into<String>, now: f64) { self.screen = Screen::Pill { text: text.into(), until: now + PILL_SECS }; }
+
+    /// A pill that never covers a request on screen (it would be lost: the pill's end pops the queue).
+    fn note(&mut self, text: impl Into<String>, now: f64) { if !self.busy_with_request() { self.pill(text, now) } }
 
     /// Shows the next waiting request, if any; returns what showing it asks of the daemon.
     fn next(&mut self) -> Vec<LocalReq> {
@@ -129,6 +134,10 @@ impl Ui {
                 let req = Request { pkg, from, from_chat, summary, files, from_mailbox, kind };
                 if self.busy_with_request() { self.queue.push_back(req); vec![] } else { self.show(req) }
             }
+            // the relay gave up on a request still waiting in line (it never reached the screen)
+            LocalEvent::Pairing { pkg, peer: None, state: PairState::Failed { .. } } if self.queue.iter().any(|r| r.pkg == pkg) => {
+                self.queue.retain(|r| r.pkg != pkg); vec![]
+            }
             LocalEvent::Pairing { pkg, peer: None, state } if self.current_pkg() == Some(pkg.as_str()) => {
                 match state {
                     PairState::OnScreen { remaining_ms } => {
@@ -144,7 +153,12 @@ impl Ui {
                 if let Screen::PickChat { chats: c, .. } = &mut self.screen { *c = chats; }
                 vec![]
             }
-            LocalEvent::Delivered { chat, .. } => { self.pill(format!("Entregue em {chat}"), now); vec![] }
+            LocalEvent::Delivered { chat, .. } => { self.note(format!("Entregue em {chat}"), now); vec![] }
+            LocalEvent::Sent { to_mailbox, .. } => {
+                if let Some(n) = self.sending.take() { self.note(if to_mailbox { format!("Ficou na caixa postal de {n}") } else { format!("Enviado para {n}") }, now); }
+                vec![]
+            }
+            LocalEvent::Error { code } => { self.sending = None; self.note(format!("Não foi: {code}"), now); vec![] }
             _ => vec![],
         }
     }
@@ -177,7 +191,7 @@ impl Ui {
             Action::DiscardMail(pkg) => { self.mailbox.retain(|m| m.pkg != pkg); self.mailbox_count = self.mailbox.len(); vec![LocalReq::DiscardMail { pkg }] }
             Action::OpenMail(pkg) => { self.mailbox.retain(|m| m.pkg != pkg); self.mailbox_count = self.mailbox.len(); self.screen = Screen::Hidden; vec![LocalReq::OpenMail { pkg }] }
             Action::EndConn(conn) => vec![LocalReq::End { conn }],
-            Action::MenuSignIn => { self.login_screen(); vec![] }
+            Action::MenuSignIn => { if !self.busy_with_request() { self.login_screen(); } vec![] }
             Action::LoginEmail(e) => {
                 let Screen::Login { email, error, .. } = &mut self.screen else { return vec![] };
                 if !valid_email(&e) { *error = Some("Digite um e-mail válido".into()); return vec![]; }
@@ -193,7 +207,7 @@ impl Ui {
             }
             Action::MenuSettings => { if !self.busy_with_request() { self.screen = Screen::Settings; } vec![] }
             Action::SetDnd(on) => { self.dnd = on; vec![LocalReq::SetDnd { on }] }
-            Action::MenuSignOut => { self.email = None; self.pill("Você saiu", now); vec![LocalReq::Logout] }
+            Action::MenuSignOut => { self.email = None; self.note("Você saiu", now); vec![LocalReq::Logout] }
             Action::MenuNewSend => { if !self.busy_with_request() { self.screen = Screen::Compose { files: vec![], note: String::new(), to: String::new(), error: None }; } vec![] }
             Action::AddFiles(paths) => {
                 if let Screen::Compose { files, error, .. } = &mut self.screen { for p in paths { if !files.contains(&p) { files.push(p) } } *error = None; }
@@ -209,7 +223,9 @@ impl Ui {
                 let to = to.trim().to_lowercase();
                 let req = LocalReq::SendLoose { to: to.clone(), message: note.clone(), files: files.clone() };
                 self.contacts.used(&to);
-                self.pill(format!("Enviado para {}", to.split('@').next().unwrap_or(&to)), now);
+                let name = to.split('@').next().unwrap_or(&to).to_string();
+                self.pill(format!("Enviando para {name}…"), now);
+                self.sending = Some(name);
                 vec![req]
             }
             Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
@@ -440,6 +456,46 @@ mod tests {
         u.act(Action::To("bob@m.com".into()), 1.4);
         assert_eq!(u.act(Action::Send, 1.5), vec![LocalReq::SendLoose { to: "bob@m.com".into(), message: "veja".into(), files: vec!["C:/a.png".into(), "C:/b.md".into()] }]);
         assert_eq!(u.contacts.recent[0], "bob@m.com");
+        // the box waits for the daemon: "Enviado" only once it says so
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Enviando para bob…"));
+        u.on_event(LocalEvent::Sent { pkg: "p".into(), to_mailbox: false }, 1.6);
         assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Enviado para bob"));
+    }
+
+    #[test]
+    fn a_refused_send_says_so() {
+        let mut u = online();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::Note("veja".into()), 1.1);
+        u.act(Action::To("ninguem@m.com".into()), 1.2);
+        u.act(Action::Send, 1.3);
+        u.on_event(LocalEvent::Error { code: "unknown_recipient".into() }, 1.4);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Não foi: unknown_recipient"), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn a_late_delivered_notice_does_not_wipe_the_next_request() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.on_event(incoming("p2", Kind::Loose), 1.1);
+        u.act(Action::Accept, 2.0);
+        u.on_event(chats(&["Docs FA"]), 2.1);
+        u.act(Action::Pick(0), 2.2);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p2"));
+        u.on_event(LocalEvent::Delivered { pkg: "p1".into(), chat: "Docs FA".into() }, 3.0);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p2"), "{:?}", u.screen);
+        u.act(Action::MenuSignIn, 3.1);
+        assert!(matches!(&u.screen, Screen::Incoming { req, .. } if req.pkg == "p2"), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn a_queued_pairing_that_failed_is_dropped() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Pairing), 1.0);
+        u.on_event(incoming("p2", Kind::Pairing), 1.1);
+        // the relay gave up on p2 while it waited behind p1 (it goes to the mailbox)
+        u.on_event(LocalEvent::Pairing { pkg: "p2".into(), peer: None, state: PairState::Failed { reason: proto::msg::FailReason::NotShown, in_mailbox: true } }, 12.0);
+        u.act(Action::Ignore, 13.0);
+        assert!(matches!(u.screen, Screen::Hidden), "{:?}", u.screen);
     }
 }

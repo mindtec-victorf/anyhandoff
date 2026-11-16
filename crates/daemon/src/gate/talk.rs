@@ -104,7 +104,7 @@ mod tests {
         assert!(text.starts_with("Sim, fixo"));
         // the sender is a short-lived courier: the chat must answer through the connection
         // answered with the installed CLI, so a chat needs no MCP or skill
-        assert!(text.contains("handoff say k1 \"") && text.contains("SendMessage"), "{text}");
+        assert!(text.contains("handoff say k1 '") && text.contains("SendMessage"), "{text}");
     }
 
     #[test]

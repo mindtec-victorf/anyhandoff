@@ -48,11 +48,20 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
     let flag = |name: &str| a.iter().position(|x| *x == name).and_then(|i| a.get(i + 1)).map(|v| v.to_string());
     match a {
         ["say", conn, text @ ..] if !text.is_empty() => Ok(LocalReq::Say { conn: conn.to_string(), text: text.join(" ") }),
-        ["pair", to, summary, message, ..] => Ok(LocalReq::Pair {
-            to: to.to_string(), summary: summary.to_string(), message: message.to_string(),
-            my_chat: flag("--chat").ok_or("falta --chat \"<nome deste chat>\"")?,
-            files: a.windows(2).filter(|w| w[0] == "--file").map(|w| w[1].to_string()).collect(),
-        }),
+        // exactly three texts, then only `--chat X` / `--file Y` pairs: anything else is a misquoted command
+        ["pair", rest @ ..] => {
+            let n = rest.iter().take_while(|x| !x.starts_with("--")).count();
+            let [to, summary, message] = rest[..n] else { return Err(format!("o pair leva 3 textos entre aspas (e-mail, resumo, mensagem)\n{USAGE}")) };
+            let (mut my_chat, mut files) = (None, vec![]);
+            for c in rest[n..].chunks(2) {
+                match c {
+                    ["--chat", v] => my_chat = Some(v.to_string()),
+                    ["--file", v] => files.push(v.to_string()),
+                    _ => return Err(format!("argumento inesperado: {}\n{USAGE}", c.join(" "))),
+                }
+            }
+            Ok(LocalReq::Pair { to: to.into(), summary: summary.into(), message: message.into(), my_chat: my_chat.ok_or("falta --chat '<nome deste chat>'")?, files })
+        }
         ["take", ..] => Ok(LocalReq::Take { from: flag("--from"), my_chat: String::new() }),
         ["end", conn] => Ok(LocalReq::End { conn: conn.to_string() }),
         _ => Err(USAGE.into()),
@@ -271,5 +280,15 @@ mod tests {
         assert!(answers(&LocalReq::End { conn: "k1".into() }, &st));
         assert!(!answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &st));
         assert!(answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &LocalEvent::Ok));
+    }
+
+    #[test]
+    fn pair_rejects_misplaced_or_extra_words() {
+        // unquoted summary: would silently become summary "Teste", message "do"
+        assert!(req(&["pair", "c@m.com", "Teste", "do", "Handoff", "--chat", "X"]).is_err());
+        // flags before the texts
+        assert!(req(&["pair", "c@m.com", "--chat", "Docs", "r", "m"]).is_err());
+        // --file with no path
+        assert!(req(&["pair", "c@m.com", "r", "m", "--chat", "X", "--file"]).is_err());
     }
 }

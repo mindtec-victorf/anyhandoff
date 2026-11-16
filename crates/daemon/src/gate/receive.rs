@@ -182,6 +182,6 @@ mod tests {
         g.on_relay(incoming(&g, "p1", Kind::Loose));
         let out = g.on_local(LocalReq::Accept { pkg: "p1".into(), chat: "Docs FA".into() });
         let [Action::Deliver { text, .. }] = &out[..] else { panic!("{out:?}") };
-        assert!(text.contains("handoff pair c@m.com \"") && text.contains("--chat \"Docs FA\""), "{text}");
+        assert!(text.contains("handoff pair c@m.com '") && text.contains("--chat 'Docs FA'"), "{text}");
     }
 }

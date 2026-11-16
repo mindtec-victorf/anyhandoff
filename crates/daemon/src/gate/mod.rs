@@ -38,10 +38,10 @@ pub(crate) fn conn_arg(conn: &str) -> &str { shell_arg(conn, false, "<conexão>"
 /// Every delivery comes from a short-lived `claude -p`: the chat must learn how to answer, or it will
 /// SendMessage back to a sender that no longer exists.
 pub(crate) fn reply_footer(peer: &str, conn: &str) -> String {
-    format!("\n\n— Mensagem de {peer} pelo Handoff. Para responder, rode no terminal: {} say {} \"sua resposta\". Não use SendMessage: este remetente é temporário e não recebe respostas.", cli(), conn_arg(conn))
+    format!("\n\n— Mensagem de {peer} pelo Handoff. Para responder, rode no terminal: {} say {} 'sua resposta'. Não use SendMessage: este remetente é temporário e não recebe respostas.", cli(), conn_arg(conn))
 }
 pub(crate) fn loose_footer(from: &str, my_chat: &str) -> String {
-    format!("\n\n— Pacote de {from} pelo Handoff. Para responder, rode no terminal: {} pair {} \"resumo curto\" \"sua mensagem\" --chat \"{}\" (abre uma conversa). Não use SendMessage: este remetente é temporário.", cli(), shell_arg(from, false, "<e-mail>"), shell_arg(my_chat, true, "<nome deste chat>"))
+    format!("\n\n— Pacote de {from} pelo Handoff. Para responder, rode no terminal: {} pair {} 'resumo curto' 'sua mensagem' --chat '{}' (abre uma conversa). Não use SendMessage: este remetente é temporário.", cli(), shell_arg(from, false, "<e-mail>"), shell_arg(my_chat, true, "<nome deste chat>"))
 }
 pub(crate) const AUTO_FOOTER: &str = "\n\n— Aviso automático do Handoff: não responda a este remetente.";
 
@@ -175,10 +175,12 @@ pub(crate) mod testkit {
         let cmd = |t: &str| t.split("rode no terminal:").nth(1).unwrap_or_default().to_string();
         let t = cmd(&super::loose_footer(evil, "Docs `id`"));
         assert!(!t.contains("$(") && !t.contains('`'), "{t}");
-        assert!(t.contains("pair <e-mail> ") && t.contains("--chat \"<nome deste chat>\""), "{t}");
+        assert!(t.contains("pair <e-mail> ") && t.contains("--chat '<nome deste chat>'"), "{t}");
         let t = cmd(&super::reply_footer("c@m.com", "k1; rm -rf ~"));
         assert!(!t.contains("rm -rf") && t.contains("say <conexão> "), "{t}");
         // ordinary values pass through untouched, accents and brackets included
-        assert!(super::loose_footer("c@m.com", "[LOG] Ação 2").contains("pair c@m.com \"resumo curto\" \"sua mensagem\" --chat \"[LOG] Ação 2\""));
+        assert!(super::loose_footer("c@m.com", "[LOG] Ação 2").contains("pair c@m.com 'resumo curto' 'sua mensagem' --chat '[LOG] Ação 2'"));
+        // single quotes: the reply Claude writes there is never expanded by the shell
+        assert!(super::reply_footer("c@m.com", "k1").contains("say k1 'sua resposta'"));
     }
 }
