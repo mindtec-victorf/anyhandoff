@@ -3,7 +3,7 @@
 use std::f32::consts::{PI, TAU};
 
 use rune::tok::type_;
-use rune::{Color, Cx, El, Shape, canvas, col, el, row, text, text_input};
+use rune::{Align, Color, Cx, El, Shape, canvas, col, el, row, text, text_input};
 use trayui::motion::{box_radius, box_size};
 use trayui::ui::{Action, HUES, LoginStep, Request, Screen, Tab, chat_label, empty_hint};
 
@@ -26,8 +26,10 @@ pub fn boxed(s: &State, child: El) -> El {
     col().w_full().h_full().padding(6.0).justify_end().items_center().motion(SPRING).child(b)
 }
 
-fn title(t: impl Into<String>) -> El { text(t.into()).font(type_::TITLE).color(Color::WHITE) }
-fn small(t: impl Into<String>) -> El { text(t.into()).font(type_::LABEL).color(grey()) }
+// Layout rule: running text wraps; names, emails and paths take one line cut with "…" (`line`).
+fn title(t: impl Into<String>) -> El { text(t.into()).font(type_::TITLE).color(Color::WHITE).wrap() }
+fn small(t: impl Into<String>) -> El { text(t.into()).font(type_::LABEL).color(grey()).wrap() }
+fn line(t: impl Into<String>, font: rune::TextStyle, color: Color) -> El { text(t.into()).font(font).color(color).truncate().shrink() }
 
 fn button(key: &str, label: &str, primary: bool) -> El {
     el().key(key).h(36.0).px(16.0).radius(18.0).fill(if primary { blue() } else { Color::WHITE.alpha(0.1) }).center()
@@ -80,9 +82,9 @@ fn incoming(s: &State, req: &Request, deadline: Option<f64>) -> El {
     let files = match req.files { 0 => String::new(), 1 => " · 1 arquivo".into(), n => format!(" · {n} arquivos") };
     let mut b = col().items_center().h_full()
         .child(el().key("orb").size(120.0, 120.0).pixels(&s.fx.orb_px))
-        .child(title(format!("{} quer se conectar", local_part(&req.from))).mt(14.0))
-        .child(text(req.summary.clone()).font(type_::BODY).color(grey()).mt(6.0))
-        .child(small(format!("{}{}{}", req.from_chat, files, if req.from_mailbox { " · da caixa postal" } else { "" })).mt(12.0));
+        .child(title(format!("{} quer se conectar", local_part(&req.from))).align(Align::Center).max_lines(2).mt(14.0))
+        .child(text(req.summary.clone()).font(type_::BODY).color(grey()).wrap().align(Align::Center).max_lines(2).mt(6.0))
+        .child(line(format!("{}{}{}", req.from_chat, files, if req.from_mailbox { " · da caixa postal" } else { "" }), type_::LABEL, grey()).mt(12.0));
     // as in the prototype, the buttons show while the pointer is over the box
     if !hover { return boxed(s, b) }
     b = b.child(el().grow(1.0));
@@ -101,7 +103,7 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
     }
     for (i, chat) in chats.iter().enumerate().filter(|(_, c)| c.name.to_lowercase().contains(&q)) {
         list = list.child(row().key(&format!("chat-{i}")).h(36.0).px(10.0).radius(10.0).fill(Color::WHITE.alpha(0.06)).center_y()
-            .child(text(chat_label(chat)).font(type_::BODY).color(if chat.busy { grey() } else { Color::WHITE }))
+            .child(line(chat_label(chat), type_::BODY, if chat.busy { grey() } else { Color::WHITE }))
             .on_press(move |s: &mut State| s.act(Action::Pick(i))));
     }
     let f = deadline.map_or(1.0, |d| clock_fraction(s.t, d));
@@ -124,7 +126,7 @@ fn panel(s: &State, tab: Tab) -> El {
             for cv in &s.ui.conns {
                 let id = cv.id.clone();
                 body = body.child(row().key(&format!("conn-{}", cv.id)).gap(8.0).center_y()
-                    .child(col().grow(1.0).child(text(cv.peer.clone()).font(type_::BODY).color(Color::WHITE)).child(small(format!("{} ↔ {}", cv.my_chat, cv.peer_chat))))
+                    .child(col().grow(1.0).shrink().child(line(cv.peer.clone(), type_::BODY, Color::WHITE)).child(line(format!("{} ↔ {}", cv.my_chat, cv.peer_chat), type_::LABEL, grey())))
                     .child(button(&format!("end-{}", cv.id), "Encerrar", false).on_press(move |s: &mut State| s.act(Action::EndConn(id.clone())))));
             }
         }
@@ -133,7 +135,7 @@ fn panel(s: &State, tab: Tab) -> El {
             for m in &s.ui.mailbox {
                 let (open, discard) = (m.pkg.clone(), m.pkg.clone());
                 body = body.child(row().key(&format!("mail-{}", m.pkg)).gap(8.0).center_y()
-                    .child(col().grow(1.0).child(text(m.from.clone()).font(type_::BODY).color(Color::WHITE)).child(small(m.summary.clone())))
+                    .child(col().grow(1.0).shrink().child(line(m.from.clone(), type_::BODY, Color::WHITE)).child(line(m.summary.clone(), type_::LABEL, grey())))
                     .child(button(&format!("open-{}", m.pkg), "Abrir", true).on_press(move |s: &mut State| s.act(Action::OpenMail(open.clone()))))
                     .child(button(&format!("discard-{}", m.pkg), "Descartar", false).on_press(move |s: &mut State| s.act(Action::DiscardMail(discard.clone())))));
             }
@@ -148,7 +150,7 @@ fn panel(s: &State, tab: Tab) -> El {
 
 fn calling(s: &State, peer: &str, state: &proto::msg::PairState) -> El {
     use proto::msg::PairState::*;
-    let (head, line, joined) = match state {
+    let (head, status, joined) = match state {
         Calling => (format!("Chamando {}…", local_part(peer)), "Entregue · na tela".to_string(), 0.5),
         Delivered => (format!("Chamando {}…", local_part(peer)), "✓ entregue · na tela".to_string(), 0.6),
         OnScreen { remaining_ms } => (format!("{} está vendo", local_part(peer)), format!("{} s para aceitar", remaining_ms / 1000), 1.0),
@@ -157,7 +159,7 @@ fn calling(s: &State, peer: &str, state: &proto::msg::PairState) -> El {
     let _ = joined;
     boxed(s, col().items_center()
         .child(el().key("threads").size(232.0, 120.0).pixels(&s.fx.threads_px))
-        .child(title(head).mt(14.0)).child(small(peer.to_string()).mt(6.0)).child(small(line).mt(6.0)))
+        .child(title(head).align(Align::Center).max_lines(1).mt(14.0)).child(line(peer.to_string(), type_::LABEL, grey()).mt(6.0)).child(small(status).mt(6.0)))
 }
 
 fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
