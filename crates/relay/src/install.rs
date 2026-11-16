@@ -30,6 +30,18 @@ mod tests {
         for bad in ["x\"; Remove-Item C:\\ #", "a b", ""] { assert_eq!(base_url(Some(bad)), None, "{bad}") }
         assert_eq!(base_url(None), None);
     }
+    #[test] fn reinstalling_stops_every_program_first_and_downloads_fast() {
+        let s = install_script("http://192.168.15.14:8787");
+        // a running relay (hosting) or handoff-mcp (a Claude session) would lock its file
+        let stop = s.lines().find(|l| l.contains("Stop-Process")).unwrap_or_default().to_string();
+        for p in ["handoff-tray", "handoffd", "handoff-mcp", "relay"] { assert!(stop.contains(p), "{p} in: {stop}") }
+        // Windows PowerShell 5.1 crawls while drawing the download progress bar
+        assert!(s.contains("$ProgressPreference = \"SilentlyContinue\""));
+        // `handoff` works from any new terminal
+        assert!(s.contains("SetEnvironmentVariable(\"Path\""));
+        // runs in its own scope: nothing leaks into the friend's PowerShell session
+        assert!(s.trim_start().lines().find(|l| !l.starts_with('#')).is_some_and(|l| l.starts_with("& {")));
+    }
     #[test] fn the_script_points_at_its_relay() {
         let s = install_script("http://192.168.15.14:8787");
         assert!(s.contains("http://192.168.15.14:8787") && !s.contains("{{RELAY}}"));

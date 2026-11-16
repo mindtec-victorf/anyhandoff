@@ -218,7 +218,7 @@ impl State {
         trace(&format!("{:.2}   -> {:?}", self.t, std::mem::discriminant(&self.ui.screen)));
         match host {
             Some(true) => self.start_hosting(),
-            Some(false) => if let Some(mut c) = self.relay.take() { let _ = c.kill(); },
+            Some(false) => match self.relay.take() { Some(mut c) => { let _ = c.kill(); } None => host::stop_adopted() },
             None => {}
         }
         self.after();

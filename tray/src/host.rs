@@ -47,12 +47,23 @@ pub fn start() -> Result<Option<Child>, String> {
     }
 }
 
-/// Friends reach port 8787 only with an inbound rule: made once, Windows asks for permission.
+/// Stops a relay this app adopted instead of starting (it has no handle to it): by name, as the
+/// app hosts the only relay on this PC.
+pub fn stop_adopted() {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/IM", "relay.exe", "/F"]);
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    let _ = cmd.status();
+}
+
+/// Friends reach port 8787 only with an inbound rule, on private networks only (never café Wi-Fi):
+/// made once, Windows asks for permission.
 fn ensure_firewall() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let script = "if (-not (Get-NetFirewallRule -DisplayName 'Handoff relay' -ErrorAction SilentlyContinue)) { Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','New-NetFirewallRule -DisplayName ''Handoff relay'' -Direction Inbound -Protocol TCP -LocalPort 8787 -Action Allow' }";
+        let script = "if (-not (Get-NetFirewallRule -DisplayName 'Handoff relay' -ErrorAction SilentlyContinue)) { Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','New-NetFirewallRule -DisplayName ''Handoff relay'' -Direction Inbound -Protocol TCP -LocalPort 8787 -Profile Private,Domain -Action Allow' }";
         let _ = Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]).creation_flags(0x0800_0000).spawn();
     }
 }
