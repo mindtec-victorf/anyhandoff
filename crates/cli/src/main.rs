@@ -190,7 +190,7 @@ async fn watch() -> anyhow::Result<()> {
                 LocalEvent::Chats { chats } => if let Some(pkg) = pending_pkg.take() {
                     if chats.is_empty() { println!("Nenhum chat do Claude aberto neste PC. Abra um chat e peça para rodar `handoff take`."); continue }
                     println!("Entregar em qual chat? (número + Enter; só Enter ignora)");
-                    for (i, c) in chats.iter().enumerate() { println!("  {}. {}{}", i + 1, c.name, if c.busy { " (ocupado)" } else { "" }); }
+                    for (i, c) in chats.iter().enumerate() { println!("  {}. {} · {}{}", i + 1, c.name, if c.app { "app" } else { "terminal" }, if c.busy { " (ocupado)" } else { "" }); }
                     waiting = Some(Waiting { pkg, chats });
                 },
                 LocalEvent::Pairing { state, .. } => println!("· pareamento: {}", pairing_line(&state)),
@@ -237,7 +237,7 @@ mod tests {
 
     use super::*;
 
-    fn chats() -> Vec<LocalChat> { ["Docs FA", "Telas do FA"].iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false }).collect() }
+    fn chats() -> Vec<LocalChat> { ["Docs FA", "Telas do FA"].iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false, app: false }).collect() }
 
     #[test]
     fn a_number_picks_a_chat_and_anything_else_declines() {

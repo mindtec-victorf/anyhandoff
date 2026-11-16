@@ -3,7 +3,7 @@ use std::f32::consts::{PI, TAU};
 
 use rune::tok::type_;
 use rune::{Color, Cx, El, Shape, canvas, col, el, row, text, text_input};
-use trayui::ui::{Action, LoginStep, Request, Screen, Tab, empty_hint};
+use trayui::ui::{Action, LoginStep, Request, Screen, Tab, chat_label, empty_hint};
 
 use crate::State;
 
@@ -86,7 +86,7 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
     }
     for (i, chat) in chats.iter().enumerate().filter(|(_, c)| c.name.to_lowercase().contains(&q)) {
         list = list.child(row().key(&format!("chat-{i}")).h(36.0).px(10.0).radius(10.0).fill(Color::WHITE.alpha(0.06)).center_y()
-            .child(text(chat.name.clone()).font(type_::BODY).color(if chat.busy { grey() } else { Color::WHITE }))
+            .child(text(chat_label(chat)).font(type_::BODY).color(if chat.busy { grey() } else { Color::WHITE }))
             .on_press(move |s: &mut State| s.act(Action::Pick(i))));
     }
     let f = deadline.map_or(1.0, |d| clock_fraction(s.t, d));
@@ -172,7 +172,7 @@ fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
             .child(text_input(&s.email, type_::BODY).key("email").single_line().color(Color::WHITE).placeholder("voce@empresa.com", grey())
                 .on_edit(|s: &mut State| &mut s.email).on_submit(|s: &mut State, _| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) }))
             .child(button("login-next", "Enviar código", true).on_press(|s: &mut State| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) })),
-        LoginStep::Code => b.child(small("Digite o código de 6 dígitos"))
+        LoginStep::Code => b.child(small("Digite o código de 6 dígitos — chega por e-mail ou, na rede local, na janela do relay"))
             .child(text_input(&s.code, type_::TITLE).key("code").single_line().color(Color::WHITE).placeholder("000000", grey())
                 .on_edit(|s: &mut State| &mut s.code).on_submit(|s: &mut State, _| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) }))
             .child(button("login-next", "Entrar", true).on_press(|s: &mut State| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) })),

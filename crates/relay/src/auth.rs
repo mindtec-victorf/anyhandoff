@@ -17,13 +17,7 @@ const MAX_CODES_PER_HOUR: usize = 5;
 const HOUR_MS: u64 = 3_600_000;
 
 /// Trimmed, lower-cased email, or None when it can't be an address.
-pub fn normalize_email(raw: &str) -> Option<String> {
-    let e = raw.trim().to_lowercase();
-    let (local, domain) = e.split_once('@')?;
-    let ok = !local.is_empty() && !domain.contains('@') && domain.contains('.')
-        && !domain.starts_with('.') && !domain.ends_with('.') && !e.contains(char::is_whitespace);
-    ok.then_some(e)
-}
+pub use proto::email::normalize_email;
 
 pub trait Mailer: Send + Sync {
     fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()>;

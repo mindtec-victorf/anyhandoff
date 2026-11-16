@@ -10,7 +10,8 @@ pub struct FileBlob { pub name: String, pub data_b64: String }
 pub struct PackageBody { pub message: String, pub files: Vec<FileBlob> }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct LocalChat { pub name: String, pub session_id: String, pub busy: bool }
+/// `app`: a Claude Desktop chat (otherwise a terminal one); older daemons leave it out.
+pub struct LocalChat { pub name: String, pub session_id: String, pub busy: bool, #[serde(default)] pub app: bool }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ConnView { pub id: String, pub peer: String, pub peer_chat: String, pub my_chat: String }

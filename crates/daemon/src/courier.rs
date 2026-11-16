@@ -64,17 +64,32 @@ struct Agent { kind: Option<String>, #[serde(rename = "sessionId")] session_id: 
 pub fn parse_agents(json: &str) -> Vec<LocalChat> {
     serde_json::from_str::<Vec<Agent>>(json).unwrap_or_default().into_iter()
         .filter(|a| a.kind.as_deref() == Some("interactive"))
-        .filter_map(|a| Some(LocalChat { name: a.name.filter(|n| !n.is_empty())?, session_id: a.session_id.unwrap_or_default(), busy: a.status.as_deref() == Some("busy") }))
+        .filter_map(|a| Some(LocalChat { name: a.name.filter(|n| !n.is_empty())?, session_id: a.session_id.unwrap_or_default(), busy: a.status.as_deref() == Some("busy"), app: false }))
         .collect()
 }
 
 fn home() -> PathBuf { crate::paths::home_dir() }
 
+/// Claude Desktop marks its sessions in the transcript: `"entrypoint":"claude-desktop"`.
+pub fn desktop_session(transcript_head: &str) -> bool { transcript_head.contains(r#""entrypoint":"claude-desktop""#) }
+
+/// The first 64 KiB of a session's transcript (`~/.claude/projects/<any>/<id>.jsonl`), if found.
+fn transcript_head(session_id: &str) -> Option<String> {
+    use std::io::Read;
+    if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return None }
+    let root = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home().join(".claude")).join("projects");
+    let file = std::fs::read_dir(root).ok()?.flatten().map(|d| d.path().join(format!("{session_id}.jsonl"))).find(|p| p.is_file())?;
+    let mut buf = Vec::new();
+    std::fs::File::open(file).ok()?.take(64 * 1024).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
 pub struct ClaudeAgents { pub bin: PathBuf }
 impl Agents for ClaudeAgents {
     fn list(&self) -> Vec<LocalChat> {
         match Command::new(&self.bin).args(["agents", "--json"]).stdin(Stdio::null()).output() {
-            Ok(o) if o.status.success() => parse_agents(&String::from_utf8_lossy(&o.stdout)),
+            Ok(o) if o.status.success() => parse_agents(&String::from_utf8_lossy(&o.stdout)).into_iter()
+                .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect(),
             _ => vec![],
         }
     }
@@ -130,6 +145,13 @@ mod tests {
         let chats = parse_agents(json);
         assert_eq!(chats.len(), 2);
         assert_eq!((chats[1].name.as_str(), chats[1].session_id.as_str(), chats[1].busy), ("Telas do FA", "b", true));
+    }
+
+    #[test]
+    fn a_desktop_session_is_told_by_its_transcript() {
+        assert!(desktop_session(r#"{"type":"user","entrypoint":"claude-desktop","cwd":"/x"}"#));
+        assert!(!desktop_session(r#"{"type":"user","entrypoint":"cli","cwd":"/x"}"#));
+        assert!(!desktop_session(""));
     }
 
     #[test]

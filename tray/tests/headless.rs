@@ -31,7 +31,7 @@ fn clicking_accept_then_a_chat_sends_accept() {
     let mut rt = runtime(s);
     click(&mut rt, "accept");
     // as the daemon link does in the app: change the state through the runtime so the view re-runs
-    rt.update(|s, _| { s.ui.on_event(LocalEvent::Chats { chats: ["Docs FA", "Telas"].iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false }).collect() }, 0.0); });
+    rt.update(|s, _| { s.ui.on_event(LocalEvent::Chats { chats: ["Docs FA", "Telas"].iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false, app: false }).collect() }, 0.0); });
     click(&mut rt, "chat-1");
     let mut got = vec![];
     while let Ok(r) = rx.try_recv() { got.push(r); }
@@ -72,7 +72,7 @@ fn text_fields_start_empty_each_time() {
     s.ui.on_event(LocalEvent::Incoming { pkg: "p2".into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind: Kind::Loose, summary: "Oi".into(), files: 0, from_mailbox: false }, 0.0);
     s.act(Action::Accept);
     s.query = rune::TextEdit::new("zzz");
-    s.ui.on_event(LocalEvent::Chats { chats: vec![LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false }] }, 0.0);
+    s.ui.on_event(LocalEvent::Chats { chats: vec![LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false, app: false }] }, 0.0);
     s.act(Action::Pick(0));
     s.act(Action::Accept);
     assert_eq!(s.query.text, "");

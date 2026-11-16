@@ -54,6 +54,9 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
     }
 }
 
+/// How a chat reads in the list: its name and where it lives.
+pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.app { "app" } else { "terminal" }) }
+
 pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça para rodar `handoff take`" }
 
 pub struct Ui {
@@ -254,7 +257,7 @@ mod tests {
     fn incoming(pkg: &str, kind: Kind) -> LocalEvent {
         LocalEvent::Incoming { pkg: pkg.into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind, summary: "Vamos colaborar".into(), files: 1, from_mailbox: false }
     }
-    fn chats(names: &[&str]) -> LocalEvent { LocalEvent::Chats { chats: names.iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false }).collect() } }
+    fn chats(names: &[&str]) -> LocalEvent { LocalEvent::Chats { chats: names.iter().map(|n| LocalChat { name: (*n).into(), session_id: (*n).into(), busy: false, app: false }).collect() } }
     fn online() -> Ui {
         let mut u = Ui::new(Contacts::default());
         u.connected(true);
@@ -497,5 +500,12 @@ mod tests {
         u.on_event(LocalEvent::Pairing { pkg: "p2".into(), peer: None, state: PairState::Failed { reason: proto::msg::FailReason::NotShown, in_mailbox: true } }, 12.0);
         u.act(Action::Ignore, 13.0);
         assert!(matches!(u.screen, Screen::Hidden), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn the_chat_list_says_app_or_terminal() {
+        let c = |app| LocalChat { name: "Docs FA".into(), session_id: "d".into(), busy: false, app };
+        assert_eq!(chat_label(&c(true)), "Docs FA · app");
+        assert_eq!(chat_label(&c(false)), "Docs FA · terminal");
     }
 }
