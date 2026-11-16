@@ -23,7 +23,7 @@ pub mod fakes {
     pub struct FakeAgents(pub Mutex<Vec<LocalChat>>);
     impl FakeAgents {
         pub fn with(names: &[&str]) -> FakeAgents {
-            FakeAgents(Mutex::new(names.iter().map(|n| LocalChat { name: (*n).into(), session_id: format!("id-{n}"), busy: false }).collect()))
+            FakeAgents(Mutex::new(names.iter().map(|n| LocalChat { name: (*n).into(), session_id: format!("id-{n}"), busy: false, app: false }).collect()))
         }
     }
     impl Agents for FakeAgents { fn list(&self) -> Vec<LocalChat> { self.0.lock().unwrap().clone() } }

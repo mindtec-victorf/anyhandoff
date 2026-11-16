@@ -3,7 +3,7 @@ use std::f32::consts::{PI, TAU};
 
 use rune::tok::type_;
 use rune::{Color, Cx, El, Shape, canvas, col, el, row, text, text_input};
-use trayui::ui::{Action, LoginStep, Request, Screen, Tab, empty_hint};
+use trayui::ui::{Action, LoginStep, Request, Screen, Tab, chat_label, empty_hint};
 
 use crate::State;
 
@@ -86,7 +86,7 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
     }
     for (i, chat) in chats.iter().enumerate().filter(|(_, c)| c.name.to_lowercase().contains(&q)) {
         list = list.child(row().key(&format!("chat-{i}")).h(36.0).px(10.0).radius(10.0).fill(Color::WHITE.alpha(0.06)).center_y()
-            .child(text(chat.name.clone()).font(type_::BODY).color(if chat.busy { grey() } else { Color::WHITE }))
+            .child(text(chat_label(chat)).font(type_::BODY).color(if chat.busy { grey() } else { Color::WHITE }))
             .on_press(move |s: &mut State| s.act(Action::Pick(i))));
     }
     let f = deadline.map_or(1.0, |d| clock_fraction(s.t, d));
