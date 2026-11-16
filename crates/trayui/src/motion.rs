@@ -46,6 +46,11 @@ pub fn shimmer(t: f64) -> (f32, f32) {
     (keyframes(&[(0.0, 1.15), (0.5, 0.9), (1.0, 1.15)], p, in_out), keyframes(&[(0.0, 1.0), (0.5, 1.35), (1.0, 1.0)], p, in_out))
 }
 
+/// A request arriving: three dots fade in and out, each 0.16 s after the previous (opacity).
+pub fn thinking_dots(t: f64) -> [f32; 3] {
+    [0.0, 0.16, 0.32].map(|d| keyframes(&[(0.0, 0.22), (0.35, 1.0), (0.7, 0.22), (1.0, 0.22)], phase(t - d, 1.3), in_out))
+}
+
 /// The box's width and fixed height per screen (`None`: as tall as its content).
 pub fn box_size(screen: &Screen, hover: bool) -> (f32, Option<f32>) {
     match screen {
@@ -114,5 +119,13 @@ mod tests {
     #[test] fn incoming_shimmers_every_1_4_s() {
         let (s, b) = shimmer(0.7); assert!((s - 0.9).abs() < 0.01 && (b - 1.35).abs() < 0.01, "{s} {b}");
         let (s, b) = shimmer(0.0); assert!((s - 1.15).abs() < 0.01 && (b - 1.0).abs() < 0.01, "{s} {b}");
+    }
+
+    #[test] fn three_dots_bounce_one_after_another() {
+        // @keyframes typing 1.3 s, each dot 0.16 s after the previous
+        let (a, b) = (thinking_dots(0.0), thinking_dots(0.16));
+        assert!((a[0] - b[1]).abs() < 1e-3 && (a[1] - b[2]).abs() < 1e-3);
+        assert!((thinking_dots(0.455)[0] - 1.0).abs() < 1e-3, "peak at 35 %");
+        assert!((thinking_dots(0.0)[0] - 0.22).abs() < 1e-3);
     }
 }

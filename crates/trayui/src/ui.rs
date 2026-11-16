@@ -130,6 +130,8 @@ pub struct Ui {
     pub host: HostState,
     /// When a blur last closed a box: the tray click that caused it must not reopen it.
     blurred_at: Option<f64>,
+    /// When the request on screen appeared: it "thinks" (three dots) for a moment first.
+    shown_at: f64,
     queue: VecDeque<Request>,
     /// Who the loose send in flight goes to, until the daemon answers.
     sending: Option<String>,
@@ -137,7 +139,7 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, queue: VecDeque::new(), sending: None }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -166,11 +168,15 @@ impl Ui {
     fn note(&mut self, text: impl Into<String>, now: f64) { if !self.busy_with_request() { self.pill(text, now) } }
 
     /// Shows the next waiting request, if any; returns what showing it asks of the daemon.
-    fn next(&mut self) -> Vec<LocalReq> {
-        match self.queue.pop_front() { Some(req) => self.show(req), None => { self.screen = Screen::Hidden; vec![] } }
+    fn next(&mut self, now: f64) -> Vec<LocalReq> {
+        match self.queue.pop_front() { Some(req) => self.show(req, now), None => { self.screen = Screen::Hidden; vec![] } }
     }
 
-    fn show(&mut self, req: Request) -> Vec<LocalReq> {
+    /// The request box shows three dots for its first 0.9 s, as the prototype's island "thinks".
+    pub fn thinking(&self, now: f64) -> bool { matches!(self.screen, Screen::Incoming { .. }) && now - self.shown_at < 0.9 }
+
+    fn show(&mut self, req: Request, now: f64) -> Vec<LocalReq> {
+        self.shown_at = now;
         let out = if req.kind == Kind::Pairing && !req.from_mailbox { vec![LocalReq::OnScreen { pkg: req.pkg.clone() }] } else { vec![] };
         self.screen = Screen::Incoming { req, deadline: None, hover: false };
         out
@@ -198,7 +204,7 @@ impl Ui {
             }
             LocalEvent::Incoming { pkg, from, from_chat, kind, summary, files, from_mailbox } => {
                 let req = Request { pkg, from, from_chat, summary, files, from_mailbox, kind };
-                if self.busy_with_request() { self.queue.push_back(req); vec![] } else { self.show(req) }
+                if self.busy_with_request() { self.queue.push_back(req); vec![] } else { self.show(req, now) }
             }
             // the relay gave up on a request still waiting in line (it never reached the screen)
             LocalEvent::Pairing { pkg, peer: None, state: PairState::Failed { .. } } if self.queue.iter().any(|r| r.pkg == pkg) => {
@@ -244,7 +250,7 @@ impl Ui {
                 let Some(chat) = chats.get(i).map(|c| c.name.clone()) else { return vec![] };
                 let pkg = req.pkg.clone();
                 let mut out = vec![LocalReq::Accept { pkg, chat }];
-                out.extend(self.next());
+                out.extend(self.next(now));
                 out
             }
             Action::TrayRightClick => {
@@ -321,7 +327,7 @@ impl Ui {
             Action::SetHue(h) => { self.hue = h; vec![] }
             Action::Hover(on) => { if let Screen::Incoming { hover, .. } = &mut self.screen { *hover = on; } vec![] }
             Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
-            Action::Ignore => if self.busy_with_request() { self.next() } else { vec![] },
+            Action::Ignore => if self.busy_with_request() { self.next(now) } else { vec![] },
             Action::TrayClick => {
                 if self.busy_with_request() { return vec![]; }
                 if self.email.is_none() { self.login_screen(); return vec![]; }
@@ -386,7 +392,7 @@ impl Ui {
     pub fn tick(&mut self, now: f64) -> Vec<LocalReq> {
         match &self.screen {
             Screen::Incoming { deadline: Some(d), .. } | Screen::PickChat { deadline: Some(d), .. } if now > *d => { self.pill("O tempo acabou", now); vec![] }
-            Screen::Pill { until, .. } if now > *until => self.next(),
+            Screen::Pill { until, .. } if now > *until => self.next(now),
             _ => vec![],
         }
     }
@@ -889,5 +895,15 @@ mod tests {
         u.on_event(failed(FailReason::Offline, false), 2.0);
         assert_eq!(fail_choices(&u.screen), vec![FailChoice::Close]);
         assert_eq!(fail_text(&u.screen), Some(("bob está offline".into(), "Tente de novo quando ele voltar".into())));
+    }
+
+    #[test]
+    fn a_request_thinks_before_it_shows() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 10.0);
+        assert!(u.thinking(10.5));
+        assert!(!u.thinking(11.0));
+        u.act(Action::Ignore, 11.1);
+        assert!(!u.thinking(11.2));
     }
 }

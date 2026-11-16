@@ -18,11 +18,13 @@ fn red() -> Color { c("#FF6961") }
 /// The black box every screen sits in: pure black, no border, the screen's size and corners.
 pub fn boxed(s: &State, child: El) -> El {
     let screen = &s.ui.screen;
-    let (w, h) = box_size(screen, matches!(screen, Screen::Incoming { hover: true, .. }));
-    let pad = match screen { Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, Screen::Contacts { .. } => 10.0, _ => 20.0 };
+    // a request first "thinks": the small island with three dots, as in the prototype
+    let thinking = s.ui.thinking(s.t);
+    let (w, h) = if thinking { (64.0, Some(30.0)) } else { box_size(screen, matches!(screen, Screen::Incoming { hover: true, .. })) };
+    let pad = match screen { _ if thinking => 0.0, Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, Screen::Contacts { .. } => 10.0, _ => 20.0 };
     // the menu is the prototype's dark grey sheet; every other box is pure black
     let fill = if matches!(screen, Screen::Menu) { c("#242426").alpha(0.94) } else { Color::BLACK };
-    let mut b = col().key("box").w(w).radius(box_radius(screen)).fill(fill).padding(pad).gap(10.0).child(child);
+    let mut b = col().key("box").w(w).radius(if thinking { 15.0 } else { box_radius(screen) }).fill(fill).padding(pad).gap(10.0).child(child);
     if let Some(h) = h { b = b.h(h) }
     if matches!(screen, Screen::Incoming { .. }) { b = b.on_hover_change(|s: &mut State, inside, _| s.act(Action::Hover(inside))) }
     col().w_full().h_full().padding(6.0).justify_end().items_center().motion(SPRING).child(b)
@@ -84,6 +86,11 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
 fn local_part(email: &str) -> &str { email.split('@').next().unwrap_or(email) }
 
 fn incoming(s: &State, req: &Request, deadline: Option<f64>) -> El {
+    if s.ui.thinking(s.t) {
+        let dots = trayui::motion::thinking_dots(s.t);
+        return boxed(s, row().key("thinking").w_full().h_full().center().gap(4.0)
+            .children(dots.map(|o| el().size(5.0, 5.0).radius(2.5).fill(Color::WHITE.alpha(o)))));
+    }
     let f = deadline.map_or(1.0, |d| clock_fraction(s.t, d));
     let hover = matches!(s.ui.screen, Screen::Incoming { hover: true, .. });
     let files = match req.files { 0 => String::new(), 1 => " · 1 arquivo".into(), n => format!(" · {n} arquivos") };
