@@ -97,7 +97,7 @@ impl Gate {
         let peer = self.origin.get(&pkg).map(|(_, p)| p.clone());
         let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), peer, state: state.clone() })];
         let final_text = match &state {
-            PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, rode no terminal: {} say {} \"sua mensagem\".", conn.b, conn.b_chat, super::cli(), conn.id)),
+            PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, rode no terminal: {} say {} \"sua mensagem\".", conn.b, conn.b_chat, super::cli(), super::conn_arg(&conn.id))),
             PairState::Failed { reason, .. } => self.origin.get(&pkg).map(|(_, peer)| format!("O pareamento com {peer} não aconteceu: {}.", reason_pt(*reason))),
             _ => None,
         };
