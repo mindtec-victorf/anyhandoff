@@ -113,3 +113,53 @@ fn the_box_sits_centred_above_the_tray_icon() {
     let (x, y) = handoff_tray::anchor((1688, 1168, 32, 32), 1.5, (0, 0, 1920, 1200));
     assert_eq!((x, y), (1920 - 480 - 6, 1168 - 660 - 12));
 }
+
+/// Every screen, with long and realistic text: no text may leave its box. One run lists every
+/// break, so a layout pass fixes them all at once instead of one per build.
+#[test]
+fn every_screen_keeps_its_text_inside_the_box() {
+    use local::{ConnView, MailView};
+    use proto::msg::PairState;
+    use trayui::ui::{LoginStep, Request, Screen, Tab};
+    let long_chat = "Documentação do Faça Acontecer e telas do portal";
+    let req = |pkg: &str| Request { pkg: pkg.into(), from: "alice.ferreira@ifsolucoes.com".into(), from_chat: long_chat.into(), summary: "Vamos colaborar na documentação do Faça Acontecer e revisar as telas novas juntos".into(), files: 3, from_mailbox: false, kind: Kind::Pairing };
+    let screens: Vec<(&str, Screen)> = vec![
+        ("disconnected", Screen::Disconnected),
+        ("pill", Screen::Pill { text: "Entregue em Documentação do Faça Acontecer".into(), until: 99.0 }),
+        ("incoming", Screen::Incoming { req: req("p1"), deadline: Some(30.0), hover: false }),
+        ("incoming-hover", Screen::Incoming { req: req("p1"), deadline: Some(30.0), hover: true }),
+        ("pick", Screen::PickChat { req: req("p1"), deadline: Some(30.0), chats: vec![LocalChat { name: long_chat.into(), session_id: "a".into(), busy: false, app: true }, LocalChat { name: "Testes".into(), session_id: "b".into(), busy: true, app: false }], query: String::new() }),
+        ("pick-empty", Screen::PickChat { req: req("p1"), deadline: Some(30.0), chats: vec![], query: String::new() }),
+        ("conns", Screen::Panel { tab: Tab::Conns }),
+        ("conns-empty", Screen::Panel { tab: Tab::Conns }),
+        ("mail", Screen::Panel { tab: Tab::Mail }),
+        ("calling", Screen::Calling { pkg: "p2".into(), peer: "bob.henrique@ifsolucoes.com".into(), state: PairState::OnScreen { remaining_ms: 30000 } }),
+        ("login", Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: Some("Não deu certo: o relay não respondeu em 15 s".into()) }),
+        ("code", Screen::Login { step: LoginStep::Code, email: "alice@ifsolucoes.com".into(), code: String::new(), error: None }),
+        ("compose", Screen::Compose { files: vec!["C:/Users/Alice/Documents/relatorio-final-do-chamado-3877857.pdf".into(), "C:/a/tela.png".into()], note: String::new(), to: String::new(), error: Some("Digite um e-mail válido".into()) }),
+        ("settings", Screen::Settings),
+        ("pin", Screen::PinHint),
+    ];
+    let mut breaks = vec![];
+    for (name, screen) in screens {
+        let (mut s, _rx) = signed_in();
+        s.ui.email = Some("alice.ferreira@ifsolucoes.com".into());
+        if name != "conns-empty" {
+            s.ui.conns = vec![ConnView { id: "k1".into(), peer: "bob.henrique@ifsolucoes.com".into(), peer_chat: long_chat.into(), my_chat: "App de handoff entre agentes IA".into() }];
+        }
+        s.ui.mailbox = vec![MailView { pkg: "m1".into(), from: "bob.henrique@ifsolucoes.com".into(), from_chat: long_chat.into(), summary: "Revisão das telas novas do portal antes da homologação".into(), kind: Kind::Loose, at_ms: 0 }];
+        s.ui.mailbox_count = 1;
+        s.ui.screen = screen;
+        s.step_fx(0.0);
+        let mut rt = runtime(s);
+        for _ in 0..90 { rt.frame(1.0 / 60.0); }
+        let els = rt.elements();
+        let Some(b) = els.iter().find(|e| e.key.as_deref() == Some("box") && !e.exiting).map(|e| e.rect) else { breaks.push(format!("{name}: no box")); continue };
+        for e in els.iter().filter(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) && !e.exiting && e.opacity > 0.05) {
+            let r = e.rect;
+            let out = r[0] < b[0] - 0.5 || r[1] < b[1] - 0.5 || r[0] + r[2] > b[0] + b[2] + 0.5 || r[1] + r[3] > b[1] + b[3] + 0.5;
+            if out { breaks.push(format!("{name}: {:?} at {:?} leaves the box {:?}", e.text.as_deref().unwrap_or(""), r.map(|v| v.round()), b.map(|v| v.round()))) }
+        }
+    }
+    assert!(breaks.is_empty(), "{} layout breaks:\n{}", breaks.len(), breaks.join("\n"));
+}
