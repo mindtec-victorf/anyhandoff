@@ -193,9 +193,9 @@ fn compose(s: &State, files: &[String], error: Option<&str>) -> El {
         small(files.iter().map(|f| f.rsplit(['\\', '/']).next().unwrap_or(f)).collect::<Vec<_>>().join(", ")).color(c("#64D2FF"))
     };
     let mut sugs = col().gap(2.0);
-    // suggestions only while typing the address, three at most: the box must fit its window
+    // suggestions only while typing the address, two at most: the box must fit its window
     let typing = !s.to.text.trim().is_empty();
-    for (i, (email, fav)) in s.ui.contacts.suggestions(&s.to.text).into_iter().filter(|_| typing).take(3).enumerate() {
+    for (i, (email, fav)) in s.ui.contacts.suggestions(&s.to.text).into_iter().filter(|_| typing).take(2).enumerate() {
         let (pick, star) = (email.clone(), email.clone());
         sugs = sugs.child(row().key(&format!("sug-{i}")).h(28.0).px(8.0).center_y().gap(8.0)
             .child(line(email.clone(), type_::LABEL, Color::WHITE).grow(1.0))
