@@ -167,7 +167,7 @@ fn every_screen_keeps_its_text_inside_the_box() {
         let Some(b) = els.iter().find(|e| e.key.as_deref() == Some("box") && !e.exiting).map(|e| e.rect) else { breaks.push(format!("{name}: no box")); continue };
         if b[1] < -0.5 || b[0] < -0.5 || b[0] + b[2] > handoff_tray::W + 0.5 || b[1] + b[3] > handoff_tray::H + 0.5 { breaks.push(format!("{name}: the box {:?} leaves the window", b.map(|v| v.round()))) }
         // a text field never collapses: it takes the box's inner width (box minus 20 + 20 padding)
-        for e in els.iter().filter(|e| matches!(e.key.as_deref(), Some("note" | "query" | "email" | "code")) && !e.exiting) {
+        for e in els.iter().filter(|e| matches!(e.key.as_deref(), Some("note" | "query" | "email" | "code" | "who")) && !e.exiting) {
             if e.rect[2] < (b[2] - 40.0) * 0.9 { breaks.push(format!("{name}: field {:?} is {:.0} wide in a {:.0} box", e.key.as_deref().unwrap_or(""), e.rect[2], b[2])) }
         }
         for e in els.iter().filter(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) && !e.exiting && e.opacity > 0.05) {
