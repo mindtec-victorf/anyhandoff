@@ -43,17 +43,17 @@ pub fn start(handle: AppHandle<State>) -> mpsc::UnboundedSender<LocalReq> {
                 }.await;
                 let Some(ws) = ws else {
                     if !tried_daemon { tried_daemon = true; start_daemon(); }
-                    handle.update(|s, _| { s.ui.connected(false); s.after(); });
+                    handle.update(|s, tx| { s.ui.connected(false); s.after(); moving(tx); });
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 };
-                handle.update(|s, _| { s.ui.connected(true); s.send(vec![LocalReq::Conns]); s.after(); });
+                handle.update(|s, tx| { s.ui.connected(true); s.send(vec![LocalReq::Conns]); s.after(); moving(tx); });
                 let (mut sink, mut stream) = ws.split();
                 loop {
                     tokio::select! {
                         m = stream.next() => match m {
                             Some(Ok(Message::Text(t))) => if let Ok(ev) = serde_json::from_str::<LocalEvent>(&t) {
-                                handle.update(move |s, _| { let r = s.ui.on_event(ev, s.t); s.send(r); s.after(); });
+                                handle.update(move |s, tx| { let r = s.ui.on_event(ev, s.t); s.send(r); s.after(); moving(tx); });
                             },
                             Some(Ok(_)) => {}
                             _ => break,
@@ -64,10 +64,14 @@ pub fn start(handle: AppHandle<State>) -> mpsc::UnboundedSender<LocalReq> {
                         },
                     }
                 }
-                handle.update(|s, _| { s.ui.connected(false); s.after(); });
+                handle.update(|s, tx| { s.ui.connected(false); s.after(); moving(tx); });
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
     });
     tx
 }
+
+/// What the network brings animates like a click would: without this Rune lands it at once
+/// (the "animation only plays with the mouse over it" of the spike).
+fn moving(tx: &mut rune::Tx) { tx.animated(); tx.motion(crate::SPRING); tx.wake_after(std::time::Duration::from_millis(16)); }

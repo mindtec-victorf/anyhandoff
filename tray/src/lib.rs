@@ -7,14 +7,20 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use local::LocalReq;
-use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, TextEdit, Tx};
+use rune::{AppHandle, Pixels, Spring, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, TextEdit, Tx};
 use tokio::sync::mpsc;
 use trayui::contacts::Contacts;
+use trayui::fx::{Canvas, hole::Hole, orb::Orb, threads::{ThreadGoal, Threads}};
 use trayui::icon::tray_icon;
 use trayui::ui::{Action, Screen, TrayState, Ui};
 
-pub const W: f32 = 300.0;
-pub const H: f32 = 360.0;
+/// The window: transparent, with the box anchored at its bottom right (largest box + margin).
+pub const W: f32 = 320.0;
+pub const H: f32 = 440.0;
+/// The prototype's spring (mass 1, stiffness 210, damping 22): `trayui::motion::spring_from`.
+pub const SPRING: Spring = Spring::new(0.434, 0.241);
+/// The user's colour until settings exist (plan 4, task 5).
+const HUE: f32 = 211.0;
 
 /// What the shell thread applies: show/hide the box and redraw the tray icon.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -31,11 +37,39 @@ pub struct State {
     pub query: TextEdit,
     pub note: TextEdit,
     pub to: TextEdit,
+    pub fx: Fx,
     last: Option<Shell>,
     saved: Contacts,
     /// The screen the text fields were last filled for.
     kind: Option<std::mem::Discriminant<Screen>>,
 }
+
+/// The particle cloud, the threads and the black hole, drawn in software and shown as images.
+pub struct Fx {
+    pub orb: Orb, pub threads: Threads, pub hole: Hole,
+    pub orb_px: Pixels, pub threads_px: Pixels, pub hole_px: Pixels,
+    /// The cloud's convergence, 0 (spread) to 1 (sphere).
+    k: f32,
+    last: Option<f64>,
+    /// The package the cloud or threads were made for: a new one starts them over.
+    scene: Option<String>,
+}
+
+impl Fx {
+    fn new() -> Fx {
+        Fx { orb: Orb::new(1), threads: Threads::new(HUE), hole: Hole::new(1), orb_px: Pixels::new(), threads_px: Pixels::new(), hole_px: Pixels::new(), k: 0.0, last: None, scene: None }
+    }
+}
+
+/// The same sender always gets the same cloud (spec §11): FNV-1a of the email.
+fn seed(email: &str) -> u64 { email.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) }
+
+fn goal(state: &proto::msg::PairState) -> ThreadGoal {
+    use proto::msg::PairState::*;
+    match state { Calling | Delivered => ThreadGoal::Calling, OnScreen { .. } => ThreadGoal::OnScreen, Paired { .. } => ThreadGoal::Paired, Failed { .. } => ThreadGoal::Failed }
+}
+
+fn files_in(screen: &Screen) -> usize { if let Screen::Compose { files, .. } = screen { files.len() } else { 0 } }
 
 fn contacts_file() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Handoff").join("contacts.json")
@@ -44,7 +78,7 @@ fn contacts_file() -> PathBuf {
 impl State {
     pub fn new() -> State {
         let contacts: Contacts = std::fs::read_to_string(contacts_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        State { ui: Ui::new(contacts.clone()), t: 0.0, out: None, shell: None, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
+        State { ui: Ui::new(contacts.clone()), t: 0.0, out: None, shell: None, fx: Fx::new(), last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
@@ -52,7 +86,10 @@ impl State {
     }
 
     pub fn act(&mut self, a: Action) {
+        let before = files_in(&self.ui.screen);
         let r = self.ui.act(a, self.t);
+        // each file that lands in the send falls into the black hole
+        for _ in before..files_in(&self.ui.screen) { self.fx.hole.throw() }
         self.send(r);
         self.after();
     }
@@ -88,7 +125,38 @@ impl State {
 
     /// Something on screen moves: the countdown, the threads or a pill that will expire.
     pub fn animating(&self) -> bool {
-        matches!(self.ui.screen, Screen::Incoming { deadline: Some(_), .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Calling { .. } | Screen::Pill { .. })
+        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Calling { .. } | Screen::Pill { .. } | Screen::Compose { .. })
+    }
+
+    /// Advances and draws the effect of the screen on show; nothing runs for the others.
+    pub fn step_fx(&mut self, now: f64) {
+        let fx = &mut self.fx;
+        let dt = fx.last.map_or(1.0 / 60.0, |l| (now - l).clamp(0.0, 0.05)) as f32;
+        fx.last = Some(now);
+        match &self.ui.screen {
+            Screen::Incoming { req, .. } => {
+                if fx.scene.as_deref() != Some(req.pkg.as_str()) { fx.scene = Some(req.pkg.clone()); fx.orb = Orb::new(seed(&req.from)); fx.k = 0.0; }
+                fx.k += (1.0 - fx.k) * (dt * 2.4).min(1.0);
+                let mut c = Canvas::new(240, 240);
+                fx.orb.draw(&mut c, now as f32, fx.k);
+                fx.orb_px.set(240, 240, c.straight());
+            }
+            Screen::Calling { pkg, state, .. } => {
+                if fx.scene.as_deref() != Some(pkg.as_str()) { fx.scene = Some(pkg.clone()); fx.threads = Threads::new(HUE); }
+                fx.threads.set_goal(goal(state));
+                fx.threads.step(dt);
+                let mut c = Canvas::new(464, 240);
+                fx.threads.draw(&mut c);
+                fx.threads_px.set(464, 240, c.straight());
+            }
+            Screen::Compose { .. } => {
+                fx.hole.step(dt);
+                let mut c = Canvas::new(352, 352);
+                fx.hole.draw(&mut c);
+                fx.hole_px.set(352, 352, c.straight());
+            }
+            _ => { fx.last = None; fx.scene = None; }
+        }
     }
 }
 
@@ -96,6 +164,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.t = now;
     let r = s.ui.tick(now);
     s.send(r);
+    s.step_fx(now);
     s.after();
     if s.animating() { tx.wake_after(Duration::from_millis(16)); true } else { false }
 }
