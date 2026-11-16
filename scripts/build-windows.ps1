@@ -14,14 +14,15 @@ if (-not (Test-Path "$Destino\.git")) { git -c safe.directory=* clone $Origem $D
 git -c safe.directory=* -C $Destino fetch origin $Branch
 git -c safe.directory=* -C $Destino checkout -q -f -B $Branch FETCH_HEAD
 Set-Location $Destino
-function Capped([int]$MaxMB, [int]$Jobs) {
-  $r = & .\scripts\cargo-capped.ps1 -MaxMB $MaxMB -Jobs $Jobs @args
+# cargo's own flags (-p, --release) go as one list, so PowerShell never takes them for its own
+function Capped([int]$MaxMB, [int]$Jobs, [string[]]$CargoArgs) {
+  $r = & .\scripts\cargo-capped.ps1 -MaxMB $MaxMB -Jobs $Jobs -CargoArgs $CargoArgs
   if ($r -ne "EXIT 0") { Get-Content (Join-Path $env:TEMP "handoff-cargo.log") -Tail 30; throw "build falhou ($r)" }
 }
-Capped 2048 2 build --release -p relay -p daemon -p cli -p mcp
+Capped 2048 2 @('build', '--release', '-p', 'relay', '-p', 'daemon', '-p', 'cli', '-p', 'mcp')
 New-Item -ItemType Directory -Force dist | Out-Null
 & .\scripts\rune-fork.ps1 -Source $(if (Test-Path "$env:USERPROFILE\dev\agent-handoff\rune\.git") { "$env:USERPROFILE\dev\agent-handoff\rune" } else { "https://github.com/anomalyco/rune" })
-Capped 3584 1 build --release --manifest-path tray\Cargo.toml
+Capped 3584 1 @('build', '--release', '--manifest-path', 'tray\Cargo.toml')
 "relay","handoffd","handoff","handoff-mcp" | ForEach-Object { Copy-Item "target\release\$_.exe" dist\ -Force }
 Copy-Item tray\target\release\handoff-tray.exe dist\ -Force
 Write-Host "Pronto: $Destino\dist (relay.exe e handoff-tray.exe são seus; handoffd.exe, handoff.exe, handoff-mcp.exe e handoff-tray.exe vão para o seu amigo)"
