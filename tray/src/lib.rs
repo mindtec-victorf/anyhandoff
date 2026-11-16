@@ -71,6 +71,19 @@ fn goal(state: &proto::msg::PairState) -> ThreadGoal {
 
 fn files_in(screen: &Screen) -> usize { if let Screen::Compose { files, .. } = screen { files.len() } else { 0 } }
 
+/// The primary display (scale, x, y, width, height in physical pixels), set once at start.
+pub static SCREEN: std::sync::OnceLock<(f64, (i32, i32, u32, u32))> = std::sync::OnceLock::new();
+
+/// Where the window goes so the box, anchored at the window's bottom centre, sits centred just
+/// above the tray icon and never leaves the display. All in physical pixels.
+pub fn anchor(icon: (i32, i32, i32, i32), scale: f64, display: (i32, i32, u32, u32)) -> (i32, i32) {
+    let px = |v: f32| (v as f64 * scale).round() as i32;
+    let (w, h, margin, gap) = (px(W), px(H), px(4.0), px(8.0));
+    let x = (icon.0 + icon.2 / 2 - w / 2).clamp(display.0 + margin, display.0 + display.2 as i32 - w - margin);
+    let y = (icon.1 - h - gap).max(display.1 + margin);
+    (x, y)
+}
+
 fn contacts_file() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Handoff").join("contacts.json")
 }
@@ -200,7 +213,15 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>) {
                 drop(tray.take());
                 tray = make_tray(sh, handle.clone());
             }
-            if shown.is_none_or(|p| p.visible != sh.visible) { if sh.visible { handle.open() } else { handle.close() } }
+            if shown.is_none_or(|p| p.visible != sh.visible) {
+                if sh.visible {
+                    // open right above the dot, wherever the taskbar puts it
+                    if let (Some(t), Some(&(scale, display))) = (&tray, SCREEN.get()) {
+                        if let Some(rect) = t.icon_rect() { handle.set_position(anchor(rect, scale, display)) }
+                    }
+                    handle.open()
+                } else { handle.close() }
+            }
             shown = Some(sh);
         }
     });

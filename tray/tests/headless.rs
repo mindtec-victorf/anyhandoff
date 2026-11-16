@@ -109,7 +109,7 @@ fn the_box_sits_centred_above_the_tray_icon() {
     // near the right edge it stays on screen
     let (x, _) = handoff_tray::anchor((1900, 1168, 20, 32), 1.0, (0, 0, 1920, 1200));
     assert_eq!(x, 1920 - 320 - 4);
-    // at 150 % the window is 480×660 physical pixels
+    // at 150 % the window is 480×660 physical pixels: centred it would cross the right edge
     let (x, y) = handoff_tray::anchor((1688, 1168, 32, 32), 1.5, (0, 0, 1920, 1200));
-    assert_eq!((x, y), (1704 - 240, 1168 - 660 - 12));
+    assert_eq!((x, y), (1920 - 480 - 6, 1168 - 660 - 12));
 }

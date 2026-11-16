@@ -23,7 +23,7 @@ pub fn boxed(s: &State, child: El) -> El {
     let mut b = col().key("box").w(w).radius(box_radius(screen)).fill(Color::BLACK).padding(pad).gap(10.0).child(child);
     if let Some(h) = h { b = b.h(h) }
     if matches!(screen, Screen::Incoming { .. }) { b = b.on_hover_change(|s: &mut State, inside, _| s.act(Action::Hover(inside))) }
-    col().w_full().h_full().padding(6.0).justify_end().items_end().motion(SPRING).child(b)
+    col().w_full().h_full().padding(6.0).justify_end().items_center().motion(SPRING).child(b)
 }
 
 fn title(t: impl Into<String>) -> El { text(t.into()).font(type_::TITLE).color(Color::WHITE) }
