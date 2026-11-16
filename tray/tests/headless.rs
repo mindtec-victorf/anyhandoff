@@ -152,10 +152,10 @@ fn every_screen_keeps_its_text_inside_the_box() {
         let (mut s, _rx) = signed_in();
         s.ui.email = Some("alice.ferreira@ifsolucoes.com".into());
         if name != "conns-empty" {
-            s.ui.conns = vec![ConnView { id: "k1".into(), peer: "bob.henrique@ifsolucoes.com".into(), peer_chat: long_chat.into(), my_chat: "App de handoff entre agentes IA".into() }];
+            s.ui.conns = (1..=3).map(|i| ConnView { id: format!("k{i}"), peer: format!("bob.henrique.{i}@ifsolucoes.com"), peer_chat: long_chat.into(), my_chat: "App de handoff entre agentes IA".into() }).collect();
         }
-        s.ui.mailbox = vec![MailView { pkg: "m1".into(), from: "bob.henrique@ifsolucoes.com".into(), from_chat: long_chat.into(), summary: "Revisão das telas novas do portal antes da homologação".into(), kind: Kind::Loose, at_ms: 0 }];
-        s.ui.mailbox_count = 1;
+        s.ui.mailbox = (1..=3).map(|i| MailView { pkg: format!("m{i}"), from: format!("bob.henrique.{i}@ifsolucoes.com"), from_chat: long_chat.into(), summary: "Revisão das telas novas do portal antes da homologação".into(), kind: if i == 1 { Kind::Pairing } else { Kind::Loose }, at_ms: 1_794_860_000_000 }).collect();
+        s.ui.mailbox_count = 3;
         s.ui.contacts.used("bob.henrique.de.oliveira.santos@ifsolucoes.com");
         s.ui.contacts.toggle_fav("bob.henrique.de.oliveira.santos@ifsolucoes.com");
         s.ui.contacts.used("ana@ifsolucoes.com");
@@ -222,4 +222,17 @@ fn the_taskbar_taking_focus_right_after_opening_does_not_close_the_box() {
     // a real click elsewhere, later, closes it
     assert!(!s.focus_changed(false, opened + 2.0));
     assert!(matches!(s.ui.screen, Screen::Hidden));
+}
+
+
+#[test]
+fn ending_a_connection_from_its_link_button() {
+    let (mut s, mut rx) = signed_in();
+    s.ui.conns = vec![local::ConnView { id: "k1".into(), peer: "c@m.com".into(), peer_chat: "Telas".into(), my_chat: "Docs".into() }];
+    s.ui.screen = trayui::ui::Screen::Panel { tab: trayui::ui::Tab::Conns };
+    let mut rt = runtime(s);
+    click(&mut rt, "link-k1");
+    let mut got = vec![];
+    while let Ok(r) = rx.try_recv() { got.push(r); }
+    assert!(got.contains(&LocalReq::End { conn: "k1".into() }), "{got:?}");
 }
