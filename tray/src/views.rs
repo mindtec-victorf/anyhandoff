@@ -65,8 +65,8 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Disconnected => boxed(s, col().gap(6.0).center().h_full()
             .child(text("Handoff desconectado").key("disconnected").font(type_::TITLE).color(Color::WHITE))
             .child(small("Tentando de novo a cada 2 s…"))),
-        Screen::Pill { text: t, .. } => boxed(s, row().key("pill").w_full().h_full().center().gap(8.0)
-            .child(text("✓").color(green())).child(text(t.clone()).font(type_::LABEL).color(Color::WHITE))),
+        Screen::Pill { text: t, .. } => boxed(s, row().key("pill").w_full().h_full().center().gap(8.0).px(14.0)
+            .child(text("✓").color(green())).child(line(t.clone(), type_::LABEL, Color::WHITE))),
         Screen::Incoming { req, deadline, .. } => incoming(s, req, *deadline),
         Screen::PickChat { deadline, chats, .. } => pick(s, chats, *deadline),
         Screen::Panel { tab } => panel(s, *tab),
@@ -76,7 +76,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Settings => settings(s),
         Screen::Working { text: t, .. } => {
             let dots = trayui::motion::thinking_dots(s.t);
-            boxed(s, row().key("working").w_full().h_full().center().gap(8.0)
+            boxed(s, row().key("working").w_full().h_full().center().gap(8.0).px(14.0)
                 .child(row().gap(3.0).center_y().children(dots.map(|o| el().size(4.0, 4.0).radius(2.0).fill(Color::WHITE.alpha(o)))))
                 .child(line(t.clone(), type_::LABEL, Color::WHITE)))
         }
