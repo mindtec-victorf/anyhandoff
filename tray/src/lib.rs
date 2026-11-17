@@ -1,4 +1,6 @@
 //! handoff-tray as a library: the Rune state, the views and the daemon link (main.rs only starts it).
+pub mod host;
+pub mod icons;
 pub mod link;
 pub mod views;
 
@@ -36,6 +38,8 @@ pub struct State {
     pub query: TextEdit,
     pub note: TextEdit,
     pub to: TextEdit,
+    /// The contact list's search.
+    pub who: TextEdit,
     pub fx: Fx,
     /// The box has the keyboard focus (the window's `on_focus`).
     pub focused: bool,
@@ -45,6 +49,13 @@ pub struct State {
     opened_at: Option<f64>,
     /// This app's handle, to take the focus back.
     pub handle: Option<AppHandle<State>>,
+    /// The relay this app started in the background, if it hosts one.
+    relay: Option<std::process::Child>,
+    /// The login codes the hosted relay wrote recently (e-mail, code), and when they were read.
+    pub codes: Vec<(String, String)>,
+    codes_read: f64,
+    /// The connection whose link button the pointer is over (it turns red and breaks).
+    pub hover_link: Option<String>,
     settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
@@ -137,6 +148,11 @@ pub fn trace(line: &str) {
     if let Some(f) = f { if let Ok(mut f) = f.lock() { let _ = writeln!(f, "{line}"); } }
 }
 
+/// The `handoff` installed next to this app, as the AI instructions name it (forward slashes).
+pub fn cli_path() -> String {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("handoff.exe"))).map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|| "handoff".into())
+}
+
 fn settings_file() -> PathBuf { contacts_file().with_file_name("settings.json") }
 
 fn contacts_file() -> PathBuf {
@@ -149,12 +165,32 @@ impl State {
         let settings = Settings::load(&settings_file());
         let mut ui = Ui::new(contacts.clone());
         ui.hue = settings.hue;
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new("") }
+        // hosting resumes from the start: no early save may record it as off
+        if settings.host_relay { ui.host = trayui::ui::HostState::Starting }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, hover_link: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
         if let Some(out) = &self.out { for r in reqs { let _ = out.send(r); } }
     }
+
+    /// Starts (or adopts) the relay off the UI thread; the outcome comes back as an action.
+    fn start_hosting(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            let r = host::start();
+            h.update(move |s, tx| {
+                match r {
+                    Ok(child) => { s.relay = child; s.act(Action::HostUp(host::lan().unwrap_or_else(|| "http://127.0.0.1:8787".into()))) }
+                    Err(why) => s.act(Action::HostFailed(why)),
+                }
+                tx.animated();
+            });
+        });
+    }
+
+    /// The app opens hosting again if it was hosting when it closed.
+    pub fn resume_hosting(&mut self) { if matches!(self.ui.host, trayui::ui::HostState::Starting) && self.relay.is_none() { self.start_hosting() } }
 
     /// Seconds since the app started, from its own clock.
     pub fn now(&self) -> f64 { self.epoch.elapsed().as_secs_f64() }
@@ -172,6 +208,7 @@ impl State {
     pub fn act(&mut self, a: Action) {
         self.t = self.now();
         trace(&format!("{:.2} act {:?}", self.t, a));
+        let host = if let Action::SetHost(on) = &a { Some(*on) } else { None };
         if let Action::DropHover(over) = &a { self.fx.hole.set_over(*over) }
         let before = files_in(&self.ui.screen);
         let r = self.ui.act(a, self.t);
@@ -179,6 +216,11 @@ impl State {
         for _ in before..files_in(&self.ui.screen) { self.fx.hole.throw() }
         self.send(r);
         trace(&format!("{:.2}   -> {:?}", self.t, std::mem::discriminant(&self.ui.screen)));
+        match host {
+            Some(true) => self.start_hosting(),
+            Some(false) => match self.relay.take() { Some(mut c) => { let _ = c.kill(); } None => host::stop_adopted() },
+            None => {}
+        }
         self.after();
     }
 
@@ -192,6 +234,8 @@ impl State {
             if let Some(sh) = &self.shell { let _ = sh.send(now); }
         }
         if self.ui.hue != self.settings.hue { self.settings.hue = self.ui.hue; self.settings.save(&settings_file()); }
+        let hosting = matches!(self.ui.host, trayui::ui::HostState::Starting | trayui::ui::HostState::On { .. });
+        if hosting != self.settings.host_relay { self.settings.host_relay = hosting; self.settings.save(&settings_file()); }
         if self.ui.contacts != self.saved {
             self.saved = self.ui.contacts.clone();
             let f = contacts_file();
@@ -217,13 +261,16 @@ impl State {
             Screen::Login { email, code, .. } => { self.email = TextEdit::new(email.as_str()); self.code = TextEdit::new(code.as_str()); }
             Screen::PickChat { query, .. } => self.query = TextEdit::new(query.as_str()),
             Screen::Compose { note, to, .. } => { self.note = TextEdit::new(note.as_str()); self.to = TextEdit::new(to.as_str()); }
+            Screen::Contacts { query, .. } => self.who = TextEdit::new(query.as_str()),
             _ => {}
         }
     }
 
     /// Something on screen moves: the countdown, the threads or a pill that will expire.
     pub fn animating(&self) -> bool {
-        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Calling { .. } | Screen::Pill { .. })
+        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Pill { .. })
+            // a failed call stays for the choice, but its threads stop once they have faded
+            || matches!(self.ui.screen, Screen::Calling { .. }) && !self.fx.threads.faded()
             // a send left open behind other windows stops turning (no CPU for nobody)
             || matches!(self.ui.screen, Screen::Compose { .. }) && (self.focused || self.fx.hole.busy())
     }
@@ -268,6 +315,15 @@ pub fn poll(s: &mut State, _frame: f64, tx: &mut Tx) -> bool {
     s.send(r);
     s.step_fx(now);
     s.after();
+    // the hosted relay's login codes, reread every 2 s while the settings are open
+    if matches!(s.ui.screen, Screen::Settings) && matches!(s.ui.host, trayui::ui::HostState::On { .. }) {
+        if now - s.codes_read >= 2.0 {
+            s.codes_read = now;
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            s.codes = trayui::host::last_codes(&std::fs::read_to_string(host::codes_file()).unwrap_or_default(), ms);
+        }
+        if !s.animating() { tx.wake_after(Duration::from_secs(2)); return true }
+    }
     if s.animating() { tx.wake_after(Duration::from_millis(16)); true } else { false }
 }
 
@@ -287,6 +343,12 @@ fn make_tray(sh: Shell, handle: AppHandle<State>) -> Option<Tray> {
 
 /// Esc closes whatever box is open (a request is never dismissed by a stray key).
 pub fn on_key(s: &mut State, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+    // the contact list: arrows move the highlight, Esc goes back to the send (Enter is the field's submit)
+    if matches!(s.ui.screen, Screen::Contacts { .. }) {
+        let a = match ev.key { rune::Key::Up => Action::ContactMove(-1), rune::Key::Down => Action::ContactMove(1), rune::Key::Escape => Action::Back, _ => return false };
+        s.act(a);
+        return true;
+    }
     if ev.key == rune::Key::Escape && !matches!(s.ui.screen, Screen::Hidden) { s.act(Action::Close); return true }
     false
 }

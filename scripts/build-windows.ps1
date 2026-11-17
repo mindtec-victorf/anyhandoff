@@ -30,4 +30,4 @@ function Put([string]$From) {
 }
 "relay","handoffd","handoff","handoff-mcp" | ForEach-Object { Put "target\release\$_.exe" }
 Put tray\target\release\handoff-tray.exe
-Write-Host "Pronto: $Destino\dist (relay.exe e handoff-tray.exe são seus; handoffd.exe, handoff.exe, handoff-mcp.exe e handoff-tray.exe vão para o seu amigo)"
+Write-Host "Pronto: $Destino\dist. Para os amigos: ligue Configurações > Hospedar o relay desta rede na bandeja e mande o convite (irm <relay>/install | iex)."

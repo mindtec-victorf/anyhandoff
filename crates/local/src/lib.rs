@@ -1,4 +1,6 @@
 //! What the tray app and the MCP server say to the daemon, and the sealed package body.
+pub mod prompt;
+
 use proto::msg::{Kind, PairState};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +39,8 @@ pub enum LocalReq {
     FetchMailbox,
     OpenMail { pkg: String },
     DiscardMail { pkg: String },
+    /// Take back a package still in `to`'s mailbox (the failed call's "Descartar").
+    Recall { pkg: String, to: String },
     Say { conn: String, text: String },
     End { conn: String },
     Conns,
@@ -59,6 +63,8 @@ pub enum LocalEvent {
     DeliveryFailed { pkg: String, reason: String },
     Taken { pkg: String, from: String, summary: String, message: String, paths: Vec<String> },
     Ok,
+    /// Whether the recall took the package back.
+    Recalled { pkg: String, ok: bool },
     Error { code: String },
 }
 
@@ -79,5 +85,13 @@ mod tests {
     fn package_body_round_trips() {
         let b = PackageBody { message: "oi".into(), files: vec![FileBlob { name: "tela.png".into(), data_b64: "AAEC".into() }] };
         assert_eq!(serde_json::from_str::<PackageBody>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    }
+
+    #[test]
+    fn recall_travels_as_json() {
+        let r = LocalReq::Recall { pkg: "p1".into(), to: "c@m.com".into() };
+        assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"t":"recall","pkg":"p1","to":"c@m.com"}"#);
+        let e: LocalEvent = serde_json::from_str(r#"{"t":"recalled","pkg":"p1","ok":true}"#).unwrap();
+        assert_eq!(e, LocalEvent::Recalled { pkg: "p1".into(), ok: true });
     }
 }

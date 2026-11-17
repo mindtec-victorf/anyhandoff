@@ -183,6 +183,13 @@ mod tests {
     }
 
     #[test]
+    fn recall_goes_to_the_relay_and_its_answer_to_the_ui() {
+        let (_d, mut g) = gate();
+        assert_eq!(g.on_local(LocalReq::Recall { pkg: "p1".into(), to: "c@m.com".into() }), vec![Action::Relay(ClientMsg::Recall { pkg: "p1".into(), to: "c@m.com".into() })]);
+        assert_eq!(g.on_relay(ServerMsg::Recalled { pkg: "p1".into(), ok: true }), vec![Action::Ui(LocalEvent::Recalled { pkg: "p1".into(), ok: true })]);
+    }
+
+    #[test]
     fn dnd_toggle_reaches_the_relay() {
         let (_d, mut g) = gate();
         let out = g.on_local(LocalReq::SetDnd { on: true });

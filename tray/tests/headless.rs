@@ -30,6 +30,8 @@ fn clicking_accept_then_a_chat_sends_accept() {
     s.ui.on_event(LocalEvent::Incoming { pkg: "p1".into(), from: "v@m.com".into(), from_chat: "Docs FA".into(), kind: Kind::Loose, summary: "Oi".into(), files: 0, from_mailbox: false }, 0.0);
     // the buttons show while the pointer is over the box, as in the prototype
     s.act(trayui::ui::Action::Hover(true));
+    // past the first 0.9 s, when the request stops "thinking"
+    s.t = 1.0;
     let mut rt = runtime(s);
     click(&mut rt, "accept");
     // as the daemon link does in the app: change the state through the runtime so the view re-runs
@@ -134,28 +136,40 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("conns-empty", Screen::Panel { tab: Tab::Conns }),
         ("mail", Screen::Panel { tab: Tab::Mail }),
         ("calling", Screen::Calling { pkg: "p2".into(), peer: "bob.henrique@ifsolucoes.com".into(), state: PairState::OnScreen { remaining_ms: 30000 } }),
+        ("call-failed", Screen::Calling { pkg: "p3".into(), peer: "bob.henrique.de.oliveira@ifsolucoes.com".into(), state: PairState::Failed { reason: proto::msg::FailReason::NotShown, in_mailbox: true } }),
+        ("call-limit", Screen::Calling { pkg: "p4".into(), peer: "bob@ifsolucoes.com".into(), state: PairState::Failed { reason: proto::msg::FailReason::Limit, in_mailbox: false } }),
         ("login", Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: Some("Não deu certo: o relay não respondeu em 15 s".into()) }),
         ("code", Screen::Login { step: LoginStep::Code, email: "alice@ifsolucoes.com".into(), code: String::new(), error: None }),
         ("compose", Screen::Compose { files: vec!["C:/Users/Alice/Documents/relatorio-final-do-chamado-3877857.pdf".into(), "C:/a/tela.png".into()], note: String::new(), to: String::new(), error: Some("Digite um e-mail válido".into()) }),
         ("compose-typing", Screen::Compose { files: vec!["C:/a/tela.png".into()], note: "Segue o relatório".into(), to: "c".into(), error: Some("Digite um e-mail válido".into()) }),
         ("settings", Screen::Settings),
+        ("settings-host", Screen::Settings),
+        ("settings-failed", Screen::Settings),
         ("pin", Screen::PinHint),
         ("menu", Screen::Menu),
-        ("contacts", Screen::Contacts { query: String::new() }),
+        ("contacts", Screen::Contacts { query: String::new(), sel: 0, draft: None }),
+        ("choose", Screen::Contacts { query: String::new(), sel: 1, draft: Some(trayui::ui::Draft { files: vec!["C:/a.png".into()], note: "veja".into() }) }),
+        ("choose-invite", Screen::Contacts { query: "novo.colega.de.trabalho@ifsolucoes.com".into(), sel: 0, draft: Some(trayui::ui::Draft { files: vec![], note: "oi".into() }) }),
     ];
     let mut breaks = vec![];
     for (name, screen) in screens {
         let (mut s, _rx) = signed_in();
         s.ui.email = Some("alice.ferreira@ifsolucoes.com".into());
         if name != "conns-empty" {
-            s.ui.conns = vec![ConnView { id: "k1".into(), peer: "bob.henrique@ifsolucoes.com".into(), peer_chat: long_chat.into(), my_chat: "App de handoff entre agentes IA".into() }];
+            s.ui.conns = (1..=3).map(|i| ConnView { id: format!("k{i}"), peer: format!("bob.henrique.{i}@ifsolucoes.com"), peer_chat: long_chat.into(), my_chat: "App de handoff entre agentes IA".into() }).collect();
         }
-        s.ui.mailbox = vec![MailView { pkg: "m1".into(), from: "bob.henrique@ifsolucoes.com".into(), from_chat: long_chat.into(), summary: "Revisão das telas novas do portal antes da homologação".into(), kind: Kind::Loose, at_ms: 0 }];
-        s.ui.mailbox_count = 1;
+        s.ui.mailbox = (1..=3).map(|i| MailView { pkg: format!("m{i}"), from: format!("bob.henrique.{i}@ifsolucoes.com"), from_chat: long_chat.into(), summary: "Revisão das telas novas do portal antes da homologação".into(), kind: if i == 1 { Kind::Pairing } else { Kind::Loose }, at_ms: 1_794_860_000_000 }).collect();
+        s.ui.mailbox_count = 3;
         s.ui.contacts.used("bob.henrique.de.oliveira.santos@ifsolucoes.com");
         s.ui.contacts.toggle_fav("bob.henrique.de.oliveira.santos@ifsolucoes.com");
         s.ui.contacts.used("ana@ifsolucoes.com");
+        for i in 0..8 { s.ui.contacts.used(&format!("colega.numero.{i}@ifsolucoes.com")) }
         if name == "compose-typing" { s.to = rune::TextEdit::new("c"); }
+        if name == "settings-host" {
+            s.ui.host = trayui::ui::HostState::On { url: "http://192.168.15.14:8787".into() };
+            s.codes = vec![("bob.henrique.de.oliveira@ifsolucoes.com".into(), "123456".into()), ("ana@ifsolucoes.com".into(), "654321".into())];
+        }
+        if name == "settings-failed" { s.ui.host = trayui::ui::HostState::Failed("A porta 8787 já está em uso".into()); }
         s.ui.screen = screen;
         s.step_fx(0.0);
         let mut rt = runtime(s);
@@ -164,7 +178,7 @@ fn every_screen_keeps_its_text_inside_the_box() {
         let Some(b) = els.iter().find(|e| e.key.as_deref() == Some("box") && !e.exiting).map(|e| e.rect) else { breaks.push(format!("{name}: no box")); continue };
         if b[1] < -0.5 || b[0] < -0.5 || b[0] + b[2] > handoff_tray::W + 0.5 || b[1] + b[3] > handoff_tray::H + 0.5 { breaks.push(format!("{name}: the box {:?} leaves the window", b.map(|v| v.round()))) }
         // a text field never collapses: it takes the box's inner width (box minus 20 + 20 padding)
-        for e in els.iter().filter(|e| matches!(e.key.as_deref(), Some("note" | "to" | "query" | "email" | "code")) && !e.exiting) {
+        for e in els.iter().filter(|e| matches!(e.key.as_deref(), Some("note" | "query" | "email" | "code" | "who")) && !e.exiting) {
             if e.rect[2] < (b[2] - 40.0) * 0.9 { breaks.push(format!("{name}: field {:?} is {:.0} wide in a {:.0} box", e.key.as_deref().unwrap_or(""), e.rect[2], b[2])) }
         }
         for e in els.iter().filter(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) && !e.exiting && e.opacity > 0.05) {
@@ -212,4 +226,17 @@ fn the_taskbar_taking_focus_right_after_opening_does_not_close_the_box() {
     // a real click elsewhere, later, closes it
     assert!(!s.focus_changed(false, opened + 2.0));
     assert!(matches!(s.ui.screen, Screen::Hidden));
+}
+
+
+#[test]
+fn ending_a_connection_from_its_link_button() {
+    let (mut s, mut rx) = signed_in();
+    s.ui.conns = vec![local::ConnView { id: "k1".into(), peer: "c@m.com".into(), peer_chat: "Telas".into(), my_chat: "Docs".into() }];
+    s.ui.screen = trayui::ui::Screen::Panel { tab: trayui::ui::Tab::Conns };
+    let mut rt = runtime(s);
+    click(&mut rt, "link-k1");
+    let mut got = vec![];
+    while let Ok(r) = rx.try_recv() { got.push(r); }
+    assert!(got.contains(&LocalReq::End { conn: "k1".into() }), "{got:?}");
 }

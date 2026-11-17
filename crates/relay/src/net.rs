@@ -30,12 +30,16 @@ pub struct AppState {
     pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     socks: Arc<Mutex<HashMap<SessionId, mpsc::UnboundedSender<Push>>>>,
     next: Arc<AtomicU64>,
+    /// Where `/download/` reads the programs from (`HANDOFF_DIST`); none = nothing to download.
+    dist: Option<std::path::PathBuf>,
 }
 
 impl AppState {
     pub fn new(hub: Hub, auth: Auth, clock: Arc<dyn Fn() -> u64 + Send + Sync>) -> AppState {
-        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)) }
+        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None }
     }
+
+    pub fn with_dist(mut self, dir: std::path::PathBuf) -> AppState { self.dist = Some(dir); self }
 
     fn deliver(&self, outs: Vec<Out>) {
         let mut socks = self.socks.lock().unwrap();
@@ -48,11 +52,31 @@ impl AppState {
     }
 }
 
+/// The one-line installer (`irm <relay>/install | iex`), pointing back at this relay.
+async fn install(headers: HeaderMap) -> Response {
+    let host = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok());
+    match crate::install::base_url(host) {
+        Some(base) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], crate::install::install_script(&base)).into_response(),
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+/// One of the programs, from `HANDOFF_DIST`; any other name is 404.
+async fn download(State(st): State<AppState>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let (Some(file), Some(dir)) = (crate::install::download_name(&name), st.dist.as_ref()) else { return StatusCode::NOT_FOUND.into_response() };
+    match tokio::fs::read(dir.join(file)).await {
+        Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))
         .route("/ws", get(ws))
+        .route("/install", get(install))
+        .route("/download/{name}", get(download))
         .with_state(state)
 }
 

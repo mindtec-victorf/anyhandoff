@@ -71,6 +71,13 @@ impl Hub {
     pub(crate) fn discard_mail(&mut self, sid: SessionId, email: &str, pkg: &str) -> Vec<Out> {
         match self.store.take_mail(email, pkg) { Some(_) => vec![], None => vec![err(sid, "no_such_mail")] }
     }
+
+    /// The sender takes a package back from `to`'s mailbox, only if it is still there and theirs.
+    pub(crate) fn recall(&mut self, sid: SessionId, email: &str, pkg: &str, to: &str) -> Vec<Out> {
+        let theirs = self.store.mailbox(to).iter().any(|m| m.pkg == pkg && m.from == email);
+        let ok = theirs && self.store.take_mail(to, pkg).is_some();
+        vec![Out::To(sid, ServerMsg::Recalled { pkg: pkg.into(), ok })]
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +159,36 @@ mod tests {
         loose(&mut h, 1, "c@m.com", "p1", 10);
         assert!(h.handle(11, SessionId(2), ClientMsg::DiscardMail { pkg: "p1".into() }).is_empty());
         assert!(h.store.mailbox("c@m.com").is_empty());
+    }
+
+    #[test]
+    fn the_sender_can_recall_from_the_mailbox() {
+        let mut h = hub(); join(&mut h, 1, "v@m.com", 0); join(&mut h, 2, "c@m.com", 0);
+        h.handle(1, SessionId(2), ClientMsg::SetStatus { status: Status::Dnd });
+        loose(&mut h, 1, "c@m.com", "p1", 10);
+        let out = h.handle(11, SessionId(1), ClientMsg::Recall { pkg: "p1".into(), to: "c@m.com".into() });
+        assert!(out.contains(&Out::To(SessionId(1), ServerMsg::Recalled { pkg: "p1".into(), ok: true })), "{out:?}");
+        assert!(h.store.mailbox("c@m.com").is_empty());
+    }
+
+    #[test]
+    fn nobody_else_can_recall() {
+        let mut h = hub(); join(&mut h, 1, "v@m.com", 0); join(&mut h, 2, "c@m.com", 0); join(&mut h, 3, "x@m.com", 0);
+        h.handle(1, SessionId(2), ClientMsg::SetStatus { status: Status::Dnd });
+        loose(&mut h, 1, "c@m.com", "p1", 10);
+        let out = h.handle(11, SessionId(3), ClientMsg::Recall { pkg: "p1".into(), to: "c@m.com".into() });
+        assert_eq!(out, vec![Out::To(SessionId(3), ServerMsg::Recalled { pkg: "p1".into(), ok: false })]);
+        assert_eq!(h.store.mailbox("c@m.com").len(), 1);
+    }
+
+    #[test]
+    fn a_delivered_package_cannot_be_recalled() {
+        let mut h = hub(); join(&mut h, 1, "v@m.com", 0); join(&mut h, 2, "c@m.com", 0);
+        h.handle(1, SessionId(2), ClientMsg::SetStatus { status: Status::Dnd });
+        loose(&mut h, 1, "c@m.com", "p1", 10);
+        h.handle(11, SessionId(2), ClientMsg::OpenMail { pkg: "p1".into() });
+        let out = h.handle(12, SessionId(1), ClientMsg::Recall { pkg: "p1".into(), to: "c@m.com".into() });
+        assert_eq!(out, vec![Out::To(SessionId(1), ServerMsg::Recalled { pkg: "p1".into(), ok: false })]);
     }
 
     #[test]

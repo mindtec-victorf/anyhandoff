@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
-pub struct Settings { pub hue: f32, pub pinned_hint_seen: bool }
+pub struct Settings { pub hue: f32, pub pinned_hint_seen: bool, pub host_relay: bool }
 
-impl Default for Settings { fn default() -> Self { Settings { hue: 211.0, pinned_hint_seen: false } } }
+impl Default for Settings { fn default() -> Self { Settings { hue: 211.0, pinned_hint_seen: false, host_relay: false } } }
 
 impl Settings {
     /// Missing or broken file: the defaults (blue, hint not seen), never an error.
@@ -39,7 +39,7 @@ mod tests {
     }
     #[test] fn the_colour_survives_a_restart() {
         let d = tempdir(); let p = d.join("settings.json");
-        Settings { hue: 265.0, pinned_hint_seen: true }.save(&p);
-        assert_eq!(Settings::load(&p), Settings { hue: 265.0, pinned_hint_seen: true });
+        Settings { hue: 265.0, pinned_hint_seen: true, host_relay: true }.save(&p);
+        assert_eq!(Settings::load(&p), Settings { hue: 265.0, pinned_hint_seen: true, host_relay: true });
     }
 }

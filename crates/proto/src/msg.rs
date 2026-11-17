@@ -56,6 +56,8 @@ pub enum ClientMsg {
     FetchMailbox,
     OpenMail { pkg: PkgId },
     DiscardMail { pkg: PkgId },
+    /// The sender takes back a package still waiting in `to`'s mailbox (spec §12: discard or mailbox).
+    Recall { pkg: PkgId, to: Email },
     Peer { conn: ConnId, text: Sealed },
     End { conn: ConnId },
 }
@@ -73,6 +75,8 @@ pub enum ServerMsg {
     Mailbox { items: Vec<MailItem> },
     Peer { conn: ConnId, from: Email, text: Sealed },
     Ended { conn: ConnId },
+    /// Whether a `Recall` took the package back (false: not there anymore, or not yours).
+    Recalled { pkg: PkgId, ok: bool },
     Error { code: String },
 }
 
