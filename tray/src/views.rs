@@ -21,7 +21,7 @@ pub fn boxed(s: &State, child: El) -> El {
     // a request first "thinks": the small island with three dots, as in the prototype
     let thinking = s.ui.thinking(s.t);
     let (w, h) = if thinking { (64.0, Some(30.0)) } else { box_size(screen, matches!(screen, Screen::Incoming { hover: true, .. })) };
-    let pad = match screen { _ if thinking => 0.0, Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, Screen::Contacts { .. } => 10.0, _ => 20.0 };
+    let pad = match screen { _ if thinking => 0.0, Screen::Pill { .. } | Screen::Working { .. } => 0.0, Screen::Menu => 6.0, Screen::Contacts { .. } => 10.0, _ => 20.0 };
     // the menu is the prototype's dark grey sheet; every other box is pure black
     let fill = if matches!(screen, Screen::Menu) { c("#242426").alpha(0.94) } else { Color::BLACK };
     let mut b = col().key("box").w(w).radius(if thinking { 15.0 } else { box_radius(screen) }).fill(fill).padding(pad).gap(10.0).child(child);
@@ -74,6 +74,12 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Login { step, error, .. } => login(s, *step, error.as_deref()),
         Screen::Compose { files, note, to, error } => compose(s, files, note, to, error.as_deref()),
         Screen::Settings => settings(s),
+        Screen::Working { text: t, .. } => {
+            let dots = trayui::motion::thinking_dots(s.t);
+            boxed(s, row().key("working").w_full().h_full().center().gap(8.0)
+                .child(row().gap(3.0).center_y().children(dots.map(|o| el().size(4.0, 4.0).radius(2.0).fill(Color::WHITE.alpha(o)))))
+                .child(line(t.clone(), type_::LABEL, Color::WHITE)))
+        }
         Screen::Menu => menu(s),
         Screen::Contacts { query, sel, draft } => contacts(s, query, *sel, draft.is_some()),
         Screen::PinHint => boxed(s, col().gap(10.0)
@@ -129,11 +135,8 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
         .child(list))
 }
 
-/// A person's little orb, the prototype's `.mo`: their steady colour on black.
-fn orb(email: &str) -> El {
-    let [r, g, b] = trayui::fx::hsl(trayui::contacts::hue_of(email), 1.0, 0.5);
-    el().size(28.0, 28.0).radius(14.0).fill(c(&format!("#{r:02x}{g:02x}{b:02x}")).alpha(0.55)).border(0.5, Color::WHITE.alpha(0.2))
-}
+/// A person's little orb, the prototype's `.mo`: their colour glowing on black.
+fn orb(s: &State, email: &str) -> El { el().size(28.0, 28.0).radius(14.0).pixels(&s.orb_px(email)) }
 
 /// The prototype's panel: a segmented control (Conexões n/3 | Caixa postal with a red count),
 /// then the connections with their link button, or the mailbox with its bin.
@@ -161,7 +164,7 @@ fn panel(s: &State, tab: Tab) -> El {
                     .on_hover_change(move |s: &mut State, inside, _| s.hover_link = inside.then(|| hid.clone()))
                     .on_press(move |s: &mut State| s.act(Action::EndConn(id.clone())));
                 body = body.child(row().key(&format!("conn-{}", cv.id)).h(48.0).px(6.0).gap(10.0).center_y()
-                    .child(orb(&cv.peer))
+                    .child(orb(s, &cv.peer))
                     .child(col().grow(1.0).shrink().child(line(display_name(&cv.peer).to_string(), type_::BODY, Color::WHITE))
                         .child(line(format!("{} ↔ {}", cv.my_chat, cv.peer_chat), type_::LABEL, c("#EBEBF5").alpha(0.36))))
                     .child(link));
@@ -178,7 +181,7 @@ fn panel(s: &State, tab: Tab) -> El {
                 let what = if m.kind == proto::msg::Kind::Pairing { format!("Pedido de pareamento · {}", m.summary) } else { m.summary.clone() };
                 body = body.child(row().key(&format!("mail-{}", m.pkg)).h(48.0).px(6.0).gap(10.0).center_y()
                     .on_press(move |s: &mut State| s.act(Action::OpenMail(open.clone())))
-                    .child(orb(&m.from))
+                    .child(orb(s, &m.from))
                     .child(col().grow(1.0).shrink().child(line(display_name(&m.from).to_string(), type_::BODY, Color::WHITE))
                         .child(line(what, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                     .child(text(trayui::ui::ago(m.at_ms, now)).font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)))
@@ -342,7 +345,7 @@ fn menu(s: &State) -> El {
             .child(item("menu-settings", &crate::icons::GEAR, "Configurações", Color::WHITE, Action::MenuSettings))
             .child(row().key("menu-prompt").h(32.0).px(10.0).gap(10.0).radius(8.0).center_y()
                 .child(rune::icon(&crate::icons::COPY, 16.0).color(c("#EBEBF5").alpha(0.7)))
-                .child(text("Copiar instruções para a IA").font(type_::BODY).color(Color::WHITE))
+                .child(text("Instruções para a IA").font(type_::BODY).color(Color::WHITE))
                 .on_press_tx({ let p = local::prompt::ai_prompt(email, &crate::cli_path()); move |s: &mut State, tx| { tx.copy(p.clone()); s.act(Action::Copied("Instruções copiadas".into())) } }))
             .child(el().w_full().px(10.0).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.12))))
             .child(item("menu-out", &crate::icons::OUT, "Sair", red(), Action::MenuSignOut)),
@@ -369,12 +372,11 @@ fn contacts(s: &State, query: &str, sel: usize, sending: bool) -> El {
         for r in rows {
             let idx = i;
             let star = r.email.clone();
-            let [rr, gg, bb] = trayui::fx::hsl(trayui::contacts::hue_of(&r.email), 1.0, 0.5);
             let name = if r.invite { format!("Convidar {}", r.email) } else { trayui::contacts::display_name(&r.email).to_string() };
             let sub = if r.invite { "recebe um convite por e-mail".to_string() } else { r.email.clone() };
             let mut li = row().key(&format!("contact-{idx}")).h(44.0).px(10.0).gap(10.0).radius(12.0).center_y()
                 .fill(if idx == sel { Color::WHITE.alpha(0.08) } else { Color::TRANSPARENT })
-                .child(el().size(28.0, 28.0).radius(14.0).fill(c(&format!("#{rr:02x}{gg:02x}{bb:02x}")).alpha(0.55)).border(0.5, Color::WHITE.alpha(0.2)))
+                .child(orb(s, &r.email))
                 .child(col().grow(1.0).shrink().child(line(name, type_::BODY, Color::WHITE)).child(line(sub, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                 .on_press(move |s: &mut State| s.act(Action::ContactPick(idx)));
             if !r.invite {

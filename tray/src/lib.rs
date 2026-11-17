@@ -56,6 +56,8 @@ pub struct State {
     codes_read: f64,
     /// The connection whose link button the pointer is over (it turns red and breaks).
     pub hover_link: Option<String>,
+    /// Each person's orb image, drawn once (the view only reads the state).
+    orbs: std::cell::RefCell<std::collections::HashMap<String, Pixels>>,
     settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
@@ -167,7 +169,7 @@ impl State {
         ui.hue = settings.hue;
         // hosting resumes from the start: no early save may record it as off
         if settings.host_relay { ui.host = trayui::ui::HostState::Starting }
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, hover_link: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, hover_link: None, orbs: Default::default(), settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
@@ -191,6 +193,16 @@ impl State {
 
     /// The app opens hosting again if it was hosting when it closed.
     pub fn resume_hosting(&mut self) { if matches!(self.ui.host, trayui::ui::HostState::Starting) && self.relay.is_none() { self.start_hosting() } }
+
+    /// `email`'s orb (the prototype's `.mo` glow in their colour), drawn the first time it is needed.
+    pub fn orb_px(&self, email: &str) -> Pixels {
+        self.orbs.borrow_mut().entry(email.to_string()).or_insert_with(|| {
+            let c = trayui::fx::person_orb(trayui::contacts::hue_of(email), 56);
+            let px = Pixels::new();
+            px.set(56, 56, c.straight());
+            px
+        }).clone()
+    }
 
     /// Seconds since the app started, from its own clock.
     pub fn now(&self) -> f64 { self.epoch.elapsed().as_secs_f64() }
@@ -268,7 +280,7 @@ impl State {
 
     /// Something on screen moves: the countdown, the threads or a pill that will expire.
     pub fn animating(&self) -> bool {
-        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Pill { .. })
+        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Pill { .. } | Screen::Working { .. })
             // a failed call stays for the choice, but its threads stop once they have faded
             || matches!(self.ui.screen, Screen::Calling { .. }) && !self.fx.threads.faded()
             // a send left open behind other windows stops turning (no CPU for nobody)

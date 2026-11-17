@@ -118,6 +118,18 @@ impl Canvas {
     }
 }
 
+/// A person's little orb, the prototype's `.mo`: a black disc with their colour glowing from the
+/// centre (58 % → 48 % at .55 → 40 % at .15 → clear at 80 %) and a faint white rim. `size` px square.
+pub fn person_orb(hue: f32, size: u32) -> Canvas {
+    let mut c = Canvas::new(size, size);
+    let r = size as f32 / 2.0;
+    c.radial(r, r, r, &[(0.0, [0, 0, 0], 1.0), (1.0, [0, 0, 0], 1.0)]);
+    c.radial(r, r, r, &[(0.0, hsl(hue, 1.0, 0.58), 1.0), (0.38, hsl(hue, 1.0, 0.48), 0.55), (0.62, hsl(hue, 1.0, 0.40), 0.15), (0.8, hsl(hue, 1.0, 0.40), 0.0), (1.0, [0, 0, 0], 0.0)]);
+    let rim: Vec<[f32; 2]> = (0..=64).map(|i| { let a = i as f32 / 64.0 * std::f32::consts::TAU; [r + (r - 0.75) * a.cos(), r + (r - 0.75) * a.sin()] }).collect();
+    c.stroke(&rim, 1.0, |_| ([255, 255, 255], 0.2));
+    c
+}
+
 /// CSS `hsl(h s% l%)` with `s` and `l` in 0..1.
 pub fn hsl(h: f32, s: f32, l: f32) -> [u8; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
@@ -191,6 +203,16 @@ mod tests {
         assert_eq!(h.falling(), 0); // 1.15 s, as in the prototype
         let mut c = Canvas::new(352, 352); h.draw(&mut c);
         assert!(c.alpha_at(176, 176) > 200 && c.rgba[(176 * 352 + 176) * 4] < 10);
+    }
+
+    #[test] fn a_person_orb_glows_in_their_colour() {
+        let c = person_orb(211.0, 56);
+        let px = |x: u32, y: u32| { let i = ((y * 56 + x) * 4) as usize; [c.rgba[i], c.rgba[i + 1], c.rgba[i + 2], c.rgba[i + 3]] };
+        let (mid, edge) = (px(28, 28), px(28, 51));
+        assert!(mid[2] > 200 && mid[2] > mid[0], "bright blue centre: {mid:?}");
+        assert!(edge[2] < mid[2] / 3 && edge[3] > 200, "dark rim, still opaque: {edge:?}");
+        assert_eq!(px(1, 1)[3], 0, "round: the corners are clear");
+        assert_eq!(person_orb(211.0, 56).rgba, c.rgba);
     }
 
     #[test] fn draw_is_cheap() {

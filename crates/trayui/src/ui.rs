@@ -47,6 +47,9 @@ pub enum Screen {
     /// browses (from the menu) and a pick starts a send to them. `sel` is the highlighted row.
     Contacts { query: String, sel: usize, draft: Option<Draft> },
     Pill { text: String, until: f64 },
+    /// Something takes a few seconds (a delivery into a chat): three dots and what it is, until it
+    /// lands (then a pill) or `until` passes.
+    Working { text: String, until: f64 },
     Disconnected,
 }
 
@@ -100,6 +103,9 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
 
 /// How a chat reads in the list: its name and where it lives.
 pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.app { "app" } else { "terminal" }) }
+
+/// How long the box says it is working before giving up on hearing back.
+const WORK_SECS: f64 = 60.0;
 
 /// A tray click this soon after a blur is the same gesture that blurred the box.
 const BLUR_CLICK_SECS: f64 = 0.35;
@@ -197,6 +203,10 @@ impl Ui {
                 if self.busy_with_request() { return vec![]; }
                 // a failed call waits for the person's choice (discard or mailbox, spec §12)
                 match pairing_text(&peer, &state).filter(|_| !matches!(state, PairState::Failed { .. })) {
+                    // paired: the asking chat is told by a courier, which takes seconds
+                    Some(_) if matches!(state, PairState::Paired { .. }) => {
+                        self.screen = Screen::Working { text: format!("Pareado com {} · avisando o seu chat…", crate::contacts::display_name(&peer)), until: now + WORK_SECS };
+                    }
                     Some(text) => self.pill(text, now),
                     None => self.screen = Screen::Calling { pkg, peer, state },
                 }
@@ -249,8 +259,10 @@ impl Ui {
                 if deadline.is_some_and(|d| now > d) { return vec![]; }
                 let Some(chat) = chats.get(i).map(|c| c.name.clone()) else { return vec![] };
                 let pkg = req.pkg.clone();
-                let mut out = vec![LocalReq::Accept { pkg, chat }];
+                let mut out = vec![LocalReq::Accept { pkg, chat: chat.clone() }];
                 out.extend(self.next(now));
+                // the courier takes seconds to reach the chat: say so while it works
+                if matches!(self.screen, Screen::Hidden) { self.screen = Screen::Working { text: format!("Entregando em {chat}…"), until: now + WORK_SECS } }
                 out
             }
             Action::TrayRightClick => {
@@ -392,7 +404,7 @@ impl Ui {
     pub fn tick(&mut self, now: f64) -> Vec<LocalReq> {
         match &self.screen {
             Screen::Incoming { deadline: Some(d), .. } | Screen::PickChat { deadline: Some(d), .. } if now > *d => { self.pill("O tempo acabou", now); vec![] }
-            Screen::Pill { until, .. } if now > *until => self.next(now),
+            Screen::Pill { until, .. } | Screen::Working { until, .. } if now > *until => self.next(now),
             _ => vec![],
         }
     }
@@ -549,8 +561,8 @@ mod tests {
         assert!(matches!(&u.screen, Screen::Calling { peer, .. } if peer == "c@m.com"));
         let conn = proto::msg::Conn { id: "k".into(), a: "c@m.com".into(), a_chat: "x".into(), b: "v@m.com".into(), b_chat: "y".into() };
         u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("c@m.com".into()), state: PairState::Paired { conn } }, 5.0);
-        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Pareado com c@m.com"));
-        u.tick(7.6);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text.starts_with("Pareado com c")));
+        u.tick(66.0);
         assert!(matches!(u.screen, Screen::Hidden));
     }
 
@@ -905,5 +917,28 @@ mod tests {
         assert!(!u.thinking(11.0));
         u.act(Action::Ignore, 11.1);
         assert!(!u.thinking(11.2));
+    }
+
+    #[test]
+    fn accepting_shows_work_until_the_chat_has_it() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::Accept, 2.0);
+        u.on_event(chats(&["Docs FA"]), 2.1);
+        u.act(Action::Pick(0), 2.2);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text == "Entregando em Docs FA…"), "{:?}", u.screen);
+        u.on_event(LocalEvent::Delivered { pkg: "p1".into(), chat: "Docs FA".into() }, 9.0);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Entregue em Docs FA"));
+    }
+
+    #[test]
+    fn the_asker_sees_work_while_its_chat_is_told() {
+        let mut u = online();
+        let conn = proto::msg::Conn { id: "k".into(), a: "v@m.com".into(), a_chat: "x".into(), b: "bob@m.com".into(), b_chat: "y".into() };
+        u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("bob@m.com".into()), state: PairState::Paired { conn } }, 1.0);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text == "Pareado com bob · avisando o seu chat…"), "{:?}", u.screen);
+        assert!(u.tray() != TrayState::Out);
+        u.tick(62.0);
+        assert!(matches!(u.screen, Screen::Hidden), "gives up after 60 s");
     }
 }

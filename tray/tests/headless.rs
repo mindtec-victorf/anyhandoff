@@ -147,6 +147,7 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("settings-failed", Screen::Settings),
         ("pin", Screen::PinHint),
         ("menu", Screen::Menu),
+        ("working", Screen::Working { text: "Entregando em Documentação do Faça Acontecer…".into(), until: 99.0 }),
         ("contacts", Screen::Contacts { query: String::new(), sel: 0, draft: None }),
         ("choose", Screen::Contacts { query: String::new(), sel: 1, draft: Some(trayui::ui::Draft { files: vec!["C:/a.png".into()], note: "veja".into() }) }),
         ("choose-invite", Screen::Contacts { query: "novo.colega.de.trabalho@ifsolucoes.com".into(), sel: 0, draft: Some(trayui::ui::Draft { files: vec![], note: "oi".into() }) }),
@@ -183,7 +184,9 @@ fn every_screen_keeps_its_text_inside_the_box() {
         }
         for e in els.iter().filter(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) && !e.exiting && e.opacity > 0.05) {
             let r = e.rect;
-            let out = r[0] < b[0] - 0.5 || r[1] < b[1] - 0.5 || r[0] + r[2] > b[0] + b[2] + 0.5 || r[1] + r[3] > b[1] + b[3] + 0.5;
+            // text keeps 4 points clear of the box's edges (its padding, at least)
+            let m = 4.0;
+            let out = r[0] < b[0] + m - 0.5 || r[1] < b[1] + m - 0.5 || r[0] + r[2] > b[0] + b[2] - m + 0.5 || r[1] + r[3] > b[1] + b[3] - m + 0.5;
             if out { breaks.push(format!("{name}: {:?} at {:?} leaves the box {:?}", e.text.as_deref().unwrap_or(""), r.map(|v| v.round()), b.map(|v| v.round()))) }
         }
     }
