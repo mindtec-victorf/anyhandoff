@@ -126,7 +126,7 @@ mod tests {
     use crate::gate::{Action, Gate};
 
     fn pair(files: Vec<String>) -> LocalReq {
-        LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files, my_chat: "Docs FA".into() }
+        LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files, my_chat: "Docs FA".into(), new: false }
     }
     fn sent(out: &[Action]) -> Option<&ClientMsg> {
         out.iter().find_map(|a| match a { Action::Relay(m @ ClientMsg::Send { .. }) => Some(m), _ => None })

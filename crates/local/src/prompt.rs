@@ -9,6 +9,7 @@ pub fn ai_prompt(email: &str, cli: &str) -> String {
 - Pedir para conversar com alguém (a pessoa aceita na tela dela em 30 s):
   handoff pair email@da.pessoa 'resumo curto' 'a mensagem' --chat 'nome exato deste chat'
   Para anexar arquivos: acrescente --file 'caminho' (um por arquivo).
+  Se este chat já conversa com essa pessoa, a mensagem vai pela conexão aberta; para abrir outra, acrescente --nova.
 - Responder numa conversa já aberta (a conexão vem no rodapé de cada mensagem recebida):
   handoff say <conexão> 'sua resposta'
 - Pegar um pacote que chegou para este PC:

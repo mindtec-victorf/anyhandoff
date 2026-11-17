@@ -11,6 +11,23 @@ use crate::paths::sender_name;
 impl Gate {
     fn link_of(&self, conn: &str) -> Option<crate::store::ConnLink> { self.state.conns.iter().find(|l| l.conn.id == conn).cloned() }
 
+    /// The connection `my_chat` already has with `to`, if any.
+    pub(crate) fn open_link(&self, to: &str, my_chat: &str) -> Option<String> {
+        self.state.conns.iter().find(|l| l.my_chat == my_chat && self.peer_of(&l.conn).0 == to).map(|l| l.conn.id.clone())
+    }
+
+    /// A pairing request to someone this chat already talks to: the message goes through the open
+    /// connection, and the chat learns why (and how to ask for a new one).
+    pub(crate) fn reuse(&mut self, conn: String, my_chat: String, message: String) -> Vec<Action> {
+        let peer = self.link_of(&conn).map(|l| self.peer_of(&l.conn));
+        let mut out = self.say(conn.clone(), message);
+        out.push(Action::Ui(LocalEvent::Reused { conn: conn.clone() }));
+        if let Some((email, chat)) = peer {
+            out.push(Action::Deliver { pkg: None, sender: "Handoff".into(), chat: my_chat, text: format!("Você já está conectado com {email} ({chat}): a mensagem foi pela conexão {conn}. Para abrir outra, peça de novo com --nova.{}", super::AUTO_FOOTER) });
+        }
+        out
+    }
+
     fn peer_of(&self, c: &Conn) -> (String, String) {
         let me = self.email.clone().unwrap_or_default();
         if c.a == me { (c.b.clone(), c.b_chat.clone()) } else { (c.a.clone(), c.a_chat.clone()) }
@@ -85,6 +102,27 @@ mod tests {
     }
     fn peer_text(out: &[Action], k: &KeyPair) -> String {
         out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Peer { text, .. }) => Some(String::from_utf8(open(k, text).unwrap()).unwrap()), _ => None }).expect("no Peer")
+    }
+
+    fn pair_again(new: bool, files: Vec<String>) -> LocalReq {
+        LocalReq::Pair { to: "c@m.com".into(), summary: "de novo".into(), message: "Botão fixo?".into(), files, my_chat: "Docs FA".into(), new }
+    }
+
+    #[test]
+    fn asking_again_uses_the_open_connection() {
+        let (_d, mut g, peer) = linked();
+        let out = g.on_local(pair_again(false, vec![]));
+        assert_eq!(peer_text(&out, &peer), "Botão fixo?", "the message goes through k1");
+        assert!(out.contains(&Action::Ui(LocalEvent::Reused { conn: "k1".into() })), "{out:?}");
+        assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Send { .. }) | Action::Relay(ClientMsg::PubkeyOf { .. }))), "no new pairing: {out:?}");
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { chat, text, .. } if chat == "Docs FA" && text.contains("conexão"))), "the chat learns it: {out:?}");
+    }
+
+    #[test]
+    fn a_new_connection_only_when_asked_or_with_files() {
+        let (_d, mut g, _peer) = linked();
+        assert!(!g.on_local(pair_again(true, vec![])).iter().any(|a| matches!(a, Action::Ui(LocalEvent::Reused { .. }))));
+        assert!(!g.on_local(pair_again(false, vec!["/x/a.png".into()])).iter().any(|a| matches!(a, Action::Ui(LocalEvent::Reused { .. }))));
     }
 
     #[test]

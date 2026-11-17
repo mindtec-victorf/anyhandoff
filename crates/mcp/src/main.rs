@@ -18,7 +18,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["to_email", "summary", "message", "my_chat"], "properties": {
             "to_email": s("The colleague's email."), "summary": s("One short line saying what this is about; shown on their screen."),
             "message": s("The handoff itself."), "my_chat": s(MY_CHAT),
-            "files": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files to send along (20 MiB in total)."}}}},
+            "files": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files to send along (20 MiB in total)."},
+            "new": {"type": "boolean", "description": "Open another connection even if this chat already talks to that person (otherwise the open one is used)."}}}},
         {"name": "handoff_say", "description": "Send text to the paired chat on the other side of a connection. Text only, never files.",
          "inputSchema": {"type": "object", "required": ["conn", "text"], "properties": {"conn": s("Connection id (from handoff_conns or the pairing message)."), "text": s("What to say.")}}},
         {"name": "handoff_conns", "description": "List this PC's active connections.", "inputSchema": {"type": "object", "properties": {}}},
@@ -35,6 +36,7 @@ pub fn to_req(tool: &str, a: Value) -> Result<LocalReq, String> {
         "handoff_pair" => LocalReq::Pair {
             to: arg(&a, "to_email")?, summary: arg(&a, "summary")?, message: arg(&a, "message")?, my_chat: arg(&a, "my_chat")?,
             files: a.get("files").and_then(|f| f.as_array()).map(|f| f.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+            new: a.get("new").and_then(|v| v.as_bool()).unwrap_or(false),
         },
         "handoff_say" => LocalReq::Say { conn: arg(&a, "conn")?, text: arg(&a, "text")? },
         "handoff_conns" => LocalReq::Conns,
@@ -45,12 +47,13 @@ pub fn to_req(tool: &str, a: Value) -> Result<LocalReq, String> {
 }
 
 /// Whether `ev` is the daemon's answer to a request (other events are skipped while waiting).
-fn is_answer(ev: &LocalEvent) -> bool { matches!(ev, LocalEvent::Ok | LocalEvent::Error { .. } | LocalEvent::State { .. } | LocalEvent::Taken { .. }) }
+fn is_answer(ev: &LocalEvent) -> bool { matches!(ev, LocalEvent::Ok | LocalEvent::Error { .. } | LocalEvent::State { .. } | LocalEvent::Taken { .. } | LocalEvent::Reused { .. }) }
 
 pub fn render(tool: &str, ev: &LocalEvent) -> String {
     match ev {
         LocalEvent::Ok if tool == "handoff_pair" => "Request sent. The outcome will arrive in this chat as a message from Handoff.".into(),
         LocalEvent::Ok if tool == "handoff_end" => "Ended.".into(),
+        LocalEvent::Reused { conn } => format!("You already talk to that person: the message went through connection {conn}. Pass new=true for another one."),
         LocalEvent::Ok => "Sent.".into(),
         LocalEvent::Error { code } => format!("Error: {code}"),
         LocalEvent::State { conns, .. } if conns.is_empty() => "No active connections.".into(),
@@ -131,7 +134,7 @@ mod tests {
     #[test]
     fn pair_args_become_a_pair_request() {
         let r = to_req("handoff_pair", json!({"to_email":"c@m.com","summary":"s","message":"m","my_chat":"Docs FA"})).unwrap();
-        assert_eq!(r, LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Docs FA".into() });
+        assert_eq!(r, LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Docs FA".into(), new: false });
         let r = to_req("handoff_pair", json!({"to_email":"c@m.com","summary":"s","message":"m","my_chat":"x","files":["/a.png"]})).unwrap();
         assert!(matches!(r, LocalReq::Pair { files, .. } if files == vec!["/a.png".to_string()]));
     }

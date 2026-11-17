@@ -5,7 +5,7 @@
 //!   handoff dnd on|off        do not disturb
 //! What a chat runs from its terminal (the delivered messages say so; no MCP needed):
 //!   handoff say <conn> <texto>                                     talk on a connection
-//!   handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]...
+//!   handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]
 //!   handoff take [--from <email>]                                  "pega o pacote"
 //!   handoff end <conn>                                             end a connection
 //!   handoff prompt                                                 instructions to paste in any AI
@@ -42,7 +42,7 @@ pub fn pairing_line(s: &PairState) -> String {
     }
 }
 
-const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]...\n      handoff take [--from <email>]\n      handoff end <conn>";
+const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>";
 
 /// The chat-side commands, as the daemon request they become.
 pub fn request(a: &[&str]) -> Result<LocalReq, String> {
@@ -53,15 +53,18 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
         ["pair", rest @ ..] => {
             let n = rest.iter().take_while(|x| !x.starts_with("--")).count();
             let [to, summary, message] = rest[..n] else { return Err(format!("o pair leva 3 textos entre aspas (e-mail, resumo, mensagem)\n{USAGE}")) };
-            let (mut my_chat, mut files) = (None, vec![]);
-            for c in rest[n..].chunks(2) {
-                match c {
-                    ["--chat", v] => my_chat = Some(v.to_string()),
-                    ["--file", v] => files.push(v.to_string()),
-                    _ => return Err(format!("argumento inesperado: {}\n{USAGE}", c.join(" "))),
+            let (mut my_chat, mut files, mut new) = (None, vec![], false);
+            let mut flags = rest[n..].iter();
+            while let Some(f) = flags.next() {
+                match *f {
+                    "--chat" => my_chat = Some(flags.next().ok_or(format!("--chat sem valor\n{USAGE}"))?.to_string()),
+                    "--file" => files.push(flags.next().ok_or(format!("--file sem caminho\n{USAGE}"))?.to_string()),
+                    // a new connection even when this chat already talks to that person
+                    "--nova" => new = true,
+                    other => return Err(format!("argumento inesperado: {other}\n{USAGE}")),
                 }
             }
-            Ok(LocalReq::Pair { to: to.into(), summary: summary.into(), message: message.into(), my_chat: my_chat.ok_or("falta --chat '<nome deste chat>'")?, files })
+            Ok(LocalReq::Pair { to: to.into(), summary: summary.into(), message: message.into(), my_chat: my_chat.ok_or("falta --chat '<nome deste chat>'")?, files, new })
         }
         ["take", ..] => Ok(LocalReq::Take { from: flag("--from"), my_chat: String::new() }),
         ["end", conn] => Ok(LocalReq::End { conn: conn.to_string() }),
@@ -72,7 +75,7 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
 /// Whether `ev` answers `req`; other events (state broadcasts, pairings) are skipped. Only `end` answers with the state.
 pub fn answers(req: &LocalReq, ev: &LocalEvent) -> bool {
     match ev {
-        LocalEvent::Ok | LocalEvent::Error { .. } | LocalEvent::Taken { .. } => true,
+        LocalEvent::Ok | LocalEvent::Error { .. } | LocalEvent::Taken { .. } | LocalEvent::Reused { .. } => true,
         LocalEvent::State { .. } => matches!(req, LocalReq::End { .. }),
         _ => false,
     }
@@ -91,6 +94,7 @@ async fn run(req: LocalReq) -> anyhow::Result<()> {
     }).await.map_err(|_| anyhow::anyhow!("o handoffd não respondeu em 10 s"))??;
     match ev {
         LocalEvent::Ok if pair => println!("Pedido enviado. O resultado chega neste chat como mensagem do Handoff."),
+        LocalEvent::Reused { conn } => println!("Você já está conectado com essa pessoa: a mensagem foi pela conexão {conn}. Para abrir outra, acrescente --nova."),
         LocalEvent::Ok => println!("Enviado."),
         e @ LocalEvent::State { .. } => { println!("Encerrada."); print_state(&e) }
         LocalEvent::Error { code } => anyhow::bail!("erro: {code}"),
@@ -276,7 +280,7 @@ mod tests {
     #[test]
     fn pair_needs_chat_and_takes_files() {
         assert_eq!(req(&["pair", "c@m.com", "Resumo", "Oi", "--chat", "Docs FA", "--file", "/a.png", "--file", "/b.pdf"]),
-            Ok(LocalReq::Pair { to: "c@m.com".into(), summary: "Resumo".into(), message: "Oi".into(), my_chat: "Docs FA".into(), files: vec!["/a.png".into(), "/b.pdf".into()] }));
+            Ok(LocalReq::Pair { to: "c@m.com".into(), summary: "Resumo".into(), message: "Oi".into(), my_chat: "Docs FA".into(), files: vec!["/a.png".into(), "/b.pdf".into()], new: false }));
         assert!(req(&["pair", "c@m.com", "Resumo", "Oi"]).unwrap_err().contains("--chat"));
     }
 
@@ -303,5 +307,13 @@ mod tests {
         assert!(req(&["pair", "c@m.com", "--chat", "Docs", "r", "m"]).is_err());
         // --file with no path
         assert!(req(&["pair", "c@m.com", "r", "m", "--chat", "X", "--file"]).is_err());
+    }
+
+    #[test]
+    fn pair_can_ask_for_a_new_connection() {
+        assert!(matches!(req(&["pair", "c@m.com", "r", "m", "--chat", "X", "--nova"]), Ok(LocalReq::Pair { new: true, .. })));
+        assert!(matches!(req(&["pair", "c@m.com", "r", "m", "--nova", "--chat", "X"]), Ok(LocalReq::Pair { new: true, .. })));
+        assert!(matches!(req(&["pair", "c@m.com", "r", "m", "--chat", "X"]), Ok(LocalReq::Pair { new: false, .. })));
+        assert!(answers(&req(&["pair", "c@m.com", "r", "m", "--chat", "X"]).unwrap(), &LocalEvent::Reused { conn: "k1".into() }));
     }
 }

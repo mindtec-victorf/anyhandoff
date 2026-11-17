@@ -92,7 +92,13 @@ impl Gate {
     pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
         match req {
             LocalReq::SetDnd { on } => self.set_dnd(on),
-            LocalReq::Pair { to, summary, message, files, my_chat } => self.request(to, Kind::Pairing, my_chat, summary, message, files),
+            LocalReq::Pair { to, summary, message, files, my_chat, new } => {
+                // a chat already talking to that person keeps using the connection (files need a pairing)
+                match self.open_link(&to, &my_chat).filter(|_| !new && files.is_empty()) {
+                    Some(conn) => self.reuse(conn, my_chat, message),
+                    None => self.request(to, Kind::Pairing, my_chat, summary, message, files),
+                }
+            }
             LocalReq::SendLoose { to, message, files } => {
                 let summary = if message.is_empty() { format!("{} arquivos", files.len()) } else { message.chars().take(80).collect() };
                 self.request(to, Kind::Loose, "Handoff".into(), summary, message, files)

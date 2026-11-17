@@ -33,7 +33,8 @@ pub enum LocalReq {
     Busy { pkg: String },
     Accept { pkg: String, chat: String },
     SendLoose { to: String, message: String, files: Vec<String> },
-    Pair { to: String, summary: String, message: String, files: Vec<String>, my_chat: String },
+    /// `new`: open another connection even when this chat already talks to `to` (else the open one is used).
+    Pair { to: String, summary: String, message: String, files: Vec<String>, my_chat: String, #[serde(default)] new: bool },
     ToMailbox { pkg: String },
     Discard { pkg: String },
     FetchMailbox,
@@ -65,6 +66,8 @@ pub enum LocalEvent {
     Ok,
     /// Whether the recall took the package back.
     Recalled { pkg: String, ok: bool },
+    /// A pairing request went through the connection already open with that person instead.
+    Reused { conn: String },
     Error { code: String },
 }
 
