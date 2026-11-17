@@ -92,13 +92,9 @@ fn goal(state: &proto::msg::PairState) -> ThreadGoal {
 
 fn files_in(screen: &Screen) -> usize { if let Screen::Compose { files, .. } = screen { files.len() } else { 0 } }
 
-/// A file drag is heading for the dot: the button held 200 ms or more, the cursor moved 12 points
-/// or more, and it is within 90 points of the icon's centre. Physical pixels, `scale` the display's.
-pub fn drag_near(icon: (i32, i32, i32, i32), cursor: (i32, i32), held_ms: u64, moved_px: i32, scale: f64) -> bool {
-    let (cx, cy) = (icon.0 + icon.2 / 2, icon.1 + icon.3 / 2);
-    let d = ((cursor.0 - cx) as f64).hypot((cursor.1 - cy) as f64);
-    held_ms >= 200 && moved_px as f64 >= 12.0 * scale && d <= 90.0 * scale
-}
+/// A drag has started (the button held 120 ms or more and the cursor moved 8 points or more):
+/// the drop zone goes up over the dot at once, so it is there before the cursor arrives.
+pub fn dragging(held_ms: u64, moved_px: i32, scale: f64) -> bool { held_ms >= 120 && moved_px as f64 >= 8.0 * scale }
 
 /// The drop zone: a small window that appears over the dot only while a drag heads there, so
 /// files dropped on the dot land in the black hole (spec §10 risk 6). Its state only forwards.
@@ -381,7 +377,7 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
                     released = None;
                     let (since, from) = *press.get_or_insert((std::time::Instant::now(), at));
                     let moved = ((at.0 - from.0) as f64).hypot((at.1 - from.1) as f64) as i32;
-                    if !zone_up && let Some(r) = t.icon_rect() && drag_near(r, at, since.elapsed().as_millis() as u64, moved, scale) {
+                    if !zone_up && dragging(since.elapsed().as_millis() as u64, moved, scale) && let Some(r) = t.icon_rect() {
                         let side = (ZONE as f64 * scale).round() as i32;
                         zone.set_position((r.0 + r.2 / 2 - side / 2, r.1 + r.3 / 2 - side / 2));
                         // shown without taking the focus: the drag source keeps it, the box stays open
@@ -402,7 +398,8 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
             // a living dot (breathing, blinking, shimmering) gets a new frame 15 times a second; the
             // drag watch looks 10 times a second otherwise
             let alive = shown.is_some_and(|p| matches!(p.tray, TrayState::Live | TrayState::Mail | TrayState::Ink));
-            let next = match rx.recv_timeout(Duration::from_millis(if alive || zone_up { 66 } else { 100 })) {
+            // while the button is held the watch looks 30 times a second, so a quick drag finds the zone
+            let next = match rx.recv_timeout(Duration::from_millis(if press.is_some() || zone_up { 33 } else if alive { 66 } else { 100 })) {
                 Ok(sh) => Some(sh), Err(std_mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return,
             };
             let Some(mut sh) = next else {

@@ -194,14 +194,13 @@ fn every_screen_keeps_its_text_inside_the_box() {
 }
 
 #[test]
-fn a_drag_near_the_dot_wakes_the_drop_zone() {
-    use handoff_tray::drag_near;
-    let icon = (1688, 1168, 32, 32); // centre 1704, 1184
-    assert!(drag_near(icon, (1700, 1150), 300, 40, 1.0), "held, moving, close");
-    assert!(!drag_near(icon, (1700, 1150), 120, 40, 1.0), "a click is not a drag");
-    assert!(!drag_near(icon, (1700, 1150), 300, 3, 1.0), "held still is not a drag");
-    assert!(!drag_near(icon, (1500, 1000), 300, 40, 1.0), "too far from the dot");
-    assert!(drag_near(icon, (1704 - 120, 1184), 300, 40, 1.5), "the reach grows with the scale");
+fn any_file_drag_readies_the_drop_zone() {
+    use handoff_tray::dragging;
+    // the zone is up over the dot before the cursor gets there, wherever the drag starts
+    assert!(dragging(150, 10, 1.0), "held and moving");
+    assert!(!dragging(100, 40, 1.0), "a click is not a drag");
+    assert!(!dragging(300, 5, 1.0), "held still is not a drag");
+    assert!(!dragging(150, 10, 1.5), "the threshold grows with the scale");
 }
 
 #[test]
