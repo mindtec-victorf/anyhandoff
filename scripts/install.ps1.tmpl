@@ -16,6 +16,14 @@
     Write-Host "  baixando $f"
     Invoke-WebRequest -UseBasicParsing "$relay/download/$f" -OutFile (Join-Path $dir $f)
   }
+  # Smart App Control blocks unsigned programs: try one before touching PATH or shortcuts
+  $probe = Join-Path $dir "handoff.exe"
+  try { Start-Process $probe -WindowStyle Hidden -Wait } catch {
+    Get-ChildItem $dir -Filter *.exe | Remove-Item -Force -ErrorAction SilentlyContinue
+    Write-Host "O Windows bloqueou o Handoff (Controle Inteligente de Aplicativos): os programas ainda não têm assinatura digital." -ForegroundColor Yellow
+    Write-Host "O instalador parou sem criar atalhos nem mexer no PATH. Peça a versão assinada a quem te mandou o convite." -ForegroundColor Yellow
+    return
+  }
   [Environment]::SetEnvironmentVariable("HANDOFF_RELAY", $relay, "User")
   $env:HANDOFF_RELAY = $relay
   # `handoff` from any new terminal: the AI instructions call it by name

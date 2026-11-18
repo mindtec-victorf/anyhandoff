@@ -47,4 +47,14 @@ mod tests {
         assert!(s.contains("http://192.168.15.14:8787") && !s.contains("{{RELAY}}"));
         for f in ["handoffd.exe", "handoff.exe", "handoff-tray.exe"] { assert!(s.contains(f), "{f}") }
     }
+
+    #[test] fn a_blocked_program_leaves_the_pc_untouched() {
+        let s = install_script("http://192.168.15.14:8787");
+        // Smart App Control blocks unsigned programs: try one before writing PATH or shortcuts
+        let probe = s.find("Start-Process $probe").expect("a test run of handoff.exe");
+        for later in ["SetEnvironmentVariable(\"HANDOFF_RELAY\"", "SetEnvironmentVariable(\"Path\"", "CreateShortcut"] {
+            assert!(probe < s.find(later).unwrap_or(0), "{later} comes after the test run");
+        }
+        assert!(s.contains("Controle Inteligente de Aplicativos"), "says why it stopped");
+    }
 }
