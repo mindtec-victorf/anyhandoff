@@ -27,6 +27,7 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls"] }
 
 [dev-dependencies]
+local = { path = "../local" }
 client = { path = "../client" }
 tokio-tungstenite = "0.26"
 tempfile = "3"

@@ -70,6 +70,14 @@ async fn download(State(st): State<AppState>, axum::extract::Path(name): axum::e
     }
 }
 
+/// Answers trays asking the local network "who's there?" (`proto::discovery`); ignores the rest.
+pub async fn answer_discovery(sock: tokio::net::UdpSocket) {
+    let mut buf = [0u8; 64];
+    while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+        if &buf[..n] == proto::discovery::ASK { let _ = sock.send_to(proto::discovery::ANSWER, from).await; }
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/auth/code", post(code))

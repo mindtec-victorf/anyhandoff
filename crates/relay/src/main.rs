@@ -23,6 +23,11 @@ async fn main() -> anyhow::Result<()> {
     let mut state = AppState::new(Hub::new(Timings::default(), store.clone()), Auth::new(store, mailer), clock);
     if let Some(dist) = std::env::var_os("HANDOFF_DIST") { state = state.with_dist(dist.into()) }
     let listener = tokio::net::TcpListener::bind(&bind).await?;
+    // the same address on UDP answers trays looking for a relay on the network
+    match tokio::net::UdpSocket::bind(&bind).await {
+        Ok(sock) => { tokio::spawn(relay::net::answer_discovery(sock)); }
+        Err(e) => eprintln!("relay: no network discovery ({e})"),
+    }
     eprintln!("relay: listening on {bind}");
     serve(listener, state).await
 }
