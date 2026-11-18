@@ -46,6 +46,8 @@ pub enum LocalReq {
     Recall { pkg: String, to: String },
     /// Who of my company is online now.
     Directory,
+    /// Use another relay (found on the network): signs out, as accounts belong to a relay.
+    SetRelay { url: String },
     /// Show up (or not) in colleagues' directory; kept across restarts.
     SetVisible { visible: bool },
     Say { conn: String, text: String },
