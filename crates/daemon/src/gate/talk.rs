@@ -53,6 +53,8 @@ impl Gate {
         let Some(link) = self.link_of(&conn) else { return vec![] };
         let Some(text) = open(&self.keys, text).ok().and_then(|b| String::from_utf8(b).ok()) else { return vec![] };
         let Some(my_chat) = self.chat_of(&conn) else {
+            let seen: Vec<String> = self.agents.list().into_iter().map(|c| format!("{} [{}]", c.name, c.session_id)).collect();
+            crate::runtime::log_delivery(&self.store, &link.my_chat, &format!("chat não encontrado (id {:?}); chats vistos: {}", link.my_chat_id, seen.join(" | ")));
             if text.starts_with(super::NOTICE) { return vec![]; }
             let me = self.email.clone().unwrap_or_default();
             return self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora.", super::NOTICE, link.my_chat));
@@ -168,6 +170,8 @@ mod tests {
         let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"oi").unwrap() });
         assert!(!out.iter().any(|a| matches!(a, Action::Deliver { .. })));
         assert!(peer_text(&out, &peer).contains("indisponível"));
+        let log = std::fs::read_to_string(g.store.paths.file("deliveries.log")).unwrap_or_default();
+        assert!(log.contains("chat não encontrado") && log.contains("Docs FA [id-Docs FA]"), "{log}");
     }
 
     #[test]

@@ -24,7 +24,7 @@ struct Job { pkg: Option<String>, sender: String, chat: String, text: String }
 struct Deliveries { queues: std::collections::HashMap<String, mpsc::UnboundedSender<Job>>, limit: Arc<tokio::sync::Semaphore>, courier: Arc<dyn Courier>, back: mpsc::Sender<GateInput> }
 
 /// One line per delivery step in `deliveries.log`: the daemon runs hidden, this is how a failure is seen.
-pub(crate) fn log_delivery(store: &DaemonStore, chat: &str, what: &str) {
+pub fn log_delivery(store: &DaemonStore, chat: &str, what: &str) {
     use std::io::Write;
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(store.paths.file("deliveries.log")) {
