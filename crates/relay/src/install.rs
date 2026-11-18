@@ -33,7 +33,7 @@ mod tests {
     #[test] fn reinstalling_stops_every_program_first_and_downloads_fast() {
         let s = install_script("http://192.168.15.14:8787");
         // a running relay (hosting) or handoff-mcp (a Claude session) would lock its file
-        let stop = s.lines().find(|l| l.contains("Stop-Process")).unwrap_or_default().to_string();
+        let stop = s.lines().find(|l| l.contains("Get-Process handoff")).unwrap_or_default().to_string();
         for p in ["handoff-tray", "handoffd", "handoff-mcp", "relay"] { assert!(stop.contains(p), "{p} in: {stop}") }
         // Windows PowerShell 5.1 crawls while drawing the download progress bar
         assert!(s.contains("$ProgressPreference = \"SilentlyContinue\""));
@@ -56,5 +56,14 @@ mod tests {
             assert!(probe < s.find(later).unwrap_or(0), "{later} comes after the test run");
         }
         assert!(s.contains("Controle Inteligente de Aplicativos"), "says why it stopped");
+    }
+
+    #[test] fn a_program_that_refuses_to_stop_does_not_abort_the_install() {
+        let s = install_script("http://192.168.15.14:8787");
+        // one process already exiting (or run as admin) must not end the script with a red error
+        let stop = s.lines().find(|l| l.contains("Stop-Process")).unwrap_or_default();
+        assert!(stop.split("Stop-Process").nth(1).unwrap_or_default().contains("-ErrorAction SilentlyContinue"), "{stop}");
+        // and the files are free before the downloads overwrite them, or the person learns why not
+        assert!(s.contains("Feche o Handoff"), "says what to do when a program is still running");
     }
 }

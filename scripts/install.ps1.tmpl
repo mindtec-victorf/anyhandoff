@@ -9,8 +9,14 @@
   $dir = Join-Path $env:LOCALAPPDATA "Handoff"
   Write-Host "Instalando o Handoff a partir de $relay ..."
   # a version already running would lock its files
-  Get-Process handoff-tray, handoffd, handoff-mcp, relay -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Milliseconds 800
+  $running = { Get-Process handoff-tray, handoffd, handoff-mcp, relay -ErrorAction SilentlyContinue }
+  & $running | Stop-Process -Force -ErrorAction SilentlyContinue
+  # an exiting process still locks its file: wait up to 5 s for all of them to go
+  for ($i = 0; $i -lt 20 -and (& $running); $i++) { Start-Sleep -Milliseconds 250 }
+  if (& $running) {
+    Write-Host "Feche o Handoff antes de instalar: $((& $running).Name -join ', ') ainda está aberto (talvez como administrador). Depois rode o convite de novo." -ForegroundColor Yellow
+    return
+  }
   New-Item -ItemType Directory -Force $dir | Out-Null
   foreach ($f in "handoffd.exe", "handoff.exe", "handoff-mcp.exe", "handoff-tray.exe", "relay.exe") {
     Write-Host "  baixando $f"
