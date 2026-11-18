@@ -23,6 +23,15 @@ struct Job { pkg: Option<String>, sender: String, chat: String, text: String }
 /// One FIFO worker per chat keeps a chat's messages in order; a semaphore caps the processes overall.
 struct Deliveries { queues: std::collections::HashMap<String, mpsc::UnboundedSender<Job>>, limit: Arc<tokio::sync::Semaphore>, courier: Arc<dyn Courier>, back: mpsc::Sender<GateInput> }
 
+/// One line per delivery step in `deliveries.log`: the daemon runs hidden, this is how a failure is seen.
+pub(crate) fn log_delivery(store: &DaemonStore, chat: &str, what: &str) {
+    use std::io::Write;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(store.paths.file("deliveries.log")) {
+        let _ = writeln!(f, "{ms} {chat} {}", what.replace('\n', " "));
+    }
+}
+
 impl Deliveries {
     fn push(&mut self, job: Job) {
         let tx = self.queues.entry(job.chat.clone()).or_insert_with(|| {
@@ -76,7 +85,10 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
             }
             GateInput::Local(req) => gate.on_local(req),
             GateInput::Relay(msg) => gate.on_relay(msg),
-            GateInput::Delivery { pkg, chat, result } => gate.on_delivery(pkg, chat, result),
+            GateInput::Delivery { pkg, chat, result } => {
+                log_delivery(&store, &chat, &match &result { Ok(()) => "entregue".to_string(), Err(e) => format!("falhou: {e}") });
+                gate.on_delivery(pkg, chat, result)
+            }
         };
         for a in actions {
             match a {
@@ -85,7 +97,7 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
                     match tx { Some(tx) => { let _ = tx.send(m).await; } None => { let _ = events.send(LocalEvent::Error { code: "offline".into() }); } }
                 }
                 Action::Ui(e) => { let _ = events.send(e); }
-                Action::Deliver { pkg, sender, chat, text } => deliveries.push(Job { pkg, sender, chat, text }),
+                Action::Deliver { pkg, sender, chat, text } => { log_delivery(&store, &chat, "começou"); deliveries.push(Job { pkg, sender, chat, text }) }
             }
         }
     }
@@ -160,6 +172,19 @@ async fn relay_loop(store: DaemonStore, gate: mpsc::Sender<GateInput>, relay_tx:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_delivery_leaves_a_line_in_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
+        super::log_delivery(&store, "[IFS] CasasTemporada", "começou");
+        super::log_delivery(&store, "[IFS] CasasTemporada", &format!("{:?}", Err::<(), _>("timeout")));
+        let log = std::fs::read_to_string(store.paths.file("deliveries.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("[IFS] CasasTemporada") && lines[0].ends_with("começou"));
+        assert!(lines[1].contains("timeout"));
+    }
+
     use crate::paths::Paths;
     use crate::store::DaemonStore;
 
