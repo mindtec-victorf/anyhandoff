@@ -1,4 +1,5 @@
 //! Recent and favourite contacts, kept by the tray app.
+use proto::msg::{Person, Status};
 use serde::{Deserialize, Serialize};
 
 /// Same rule as the relay's: one `@`, a non-empty local part, a dotted domain, no spaces.
@@ -6,10 +7,13 @@ pub use proto::email::valid_email;
 
 /// One line of the contact list: a known address, or an invite to a new one.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Row { pub email: String, pub fav: bool, pub invite: bool }
+pub struct Row { pub email: String, pub fav: bool, pub invite: bool, /// A colleague the relay lists: online, or in "não perturbe".
+    pub online: Option<Status> }
 
 /// The list shows at most this many rows, so the box fits its window.
 pub const MAX_ROWS: usize = 6;
+/// Rows kept for "Da sua empresa" even when the recents could fill the list.
+const COMPANY_ROWS: usize = 3;
 
 /// What a row shows as the name: the address before the "@" (Handoff knows emails, not names).
 pub fn display_name(email: &str) -> &str { email.split('@').next().unwrap_or(email) }
@@ -38,28 +42,35 @@ impl Contacts {
         if self.favorites.contains(&e) { self.favorites.retain(|f| f != &e) } else { self.favorites.push(e) }
     }
 
-    /// The prototype's list: "Favoritos" then "Recentes"; while typing, "Contatos" that match and,
-    /// for a full address nobody has yet, "Novo contato". At most `MAX_ROWS` rows in all.
-    pub fn sections(&self, query: &str) -> Vec<(&'static str, Vec<Row>)> {
+    /// The prototype's list: "Favoritos" then "Recentes"; while typing, "Contatos" that match.
+    /// Then "Da sua empresa" (colleagues online the relay lists, not already above) and, for a
+    /// full address nobody has yet, "Novo contato". At most `MAX_ROWS` rows in all.
+    pub fn sections(&self, query: &str, people: &[Person]) -> Vec<(&'static str, Vec<Row>)> {
         let q = query.trim().to_lowercase();
-        let row = |(email, fav): (String, bool)| Row { email, fav, invite: false };
+        let row = |(email, fav): (String, bool)| Row { email, fav, invite: false, online: None };
         let mut out: Vec<(&'static str, Vec<Row>)> = if q.is_empty() {
             let all = self.suggestions("");
             vec![("Favoritos", all.iter().filter(|x| x.1).cloned().map(row).collect()), ("Recentes", all.into_iter().filter(|x| !x.1).map(row).collect())]
         } else {
-            let found: Vec<Row> = self.suggestions(&q).into_iter().map(row).collect();
-            let known = found.iter().any(|r| r.email == q);
-            let mut v = vec![("Contatos", found)];
-            if valid_email(&q) && !known { v.push(("Novo contato", vec![Row { email: q.clone(), fav: false, invite: true }])) }
-            v
+            vec![("Contatos", self.suggestions(&q).into_iter().map(row).collect())]
         };
-        let mut left = MAX_ROWS;
+        let known = |e: &str| self.favorites.iter().chain(&self.recent).any(|k| k == e);
+        let mut company: Vec<Row> = people.iter().map(|p| p.email.to_lowercase())
+            .zip(people.iter().map(|p| p.status))
+            .filter(|(e, _)| e.contains(&q) && !known(e))
+            .map(|(email, s)| Row { email, fav: false, invite: false, online: Some(s) }).collect();
+        let mut left = MAX_ROWS - company.len().min(COMPANY_ROWS);
         for (_, rows) in &mut out { rows.truncate(left); left -= rows.len(); }
+        let listed = |e: &str| known(e) || company.iter().any(|r| r.email == e);
+        let invite = valid_email(&q) && !listed(&q);
+        company.truncate(MAX_ROWS - out.iter().map(|x| x.1.len()).sum::<usize>());
+        out.push(("Da sua empresa", company));
+        if invite { out.push(("Novo contato", vec![Row { email: q.clone(), fav: false, invite: true, online: None }])) }
         out
     }
 
     /// The rows in display order, as `ContactPick` and the arrow keys count them.
-    pub fn flat(&self, query: &str) -> Vec<Row> { self.sections(query).into_iter().flat_map(|s| s.1).collect() }
+    pub fn flat(&self, query: &str, people: &[Person]) -> Vec<Row> { self.sections(query, people).into_iter().flat_map(|s| s.1).collect() }
 
     /// Favourites first, then recents, both filtered by `query`; the flag says "favourite".
     pub fn suggestions(&self, query: &str) -> Vec<(String, bool)> {
@@ -110,16 +121,16 @@ mod tests {
         let mut c = Contacts::default();
         for e in ["ana@m.com", "bia@m.com", "bob@m.com"] { c.used(e) }
         c.toggle_fav("bia@m.com");
-        let s = c.sections("");
-        assert_eq!(s.iter().map(|x| x.0).collect::<Vec<_>>(), ["Favoritos", "Recentes"]);
+        let s = c.sections("", &[]);
+        assert_eq!(s.iter().map(|x| x.0).collect::<Vec<_>>(), ["Favoritos", "Recentes", "Da sua empresa"]);
         assert_eq!(s[0].1.iter().map(|r| r.email.as_str()).collect::<Vec<_>>(), ["bia@m.com"]);
         assert_eq!(s[1].1.iter().map(|r| r.email.as_str()).collect::<Vec<_>>(), ["bob@m.com", "ana@m.com"]);
         // typing filters into "Contatos"; a full unknown address offers an invite
-        let s = c.sections("car");
+        let s = c.sections("car", &[]);
         assert_eq!((s[0].0, s[0].1.len()), ("Contatos", 1));
-        let s = c.sections("novo@m.com");
+        let s = c.sections("novo@m.com", &[]);
         assert_eq!(s.last().map(|x| (x.0, x.1[0].invite)), Some(("Novo contato", true)));
-        assert!(c.sections("ninguem").iter().all(|x| x.1.is_empty()));
+        assert!(c.sections("ninguem", &[]).iter().all(|x| x.1.is_empty()));
     }
 
     #[test]

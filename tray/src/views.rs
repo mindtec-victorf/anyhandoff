@@ -82,6 +82,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         }
         Screen::Menu => menu(s),
         Screen::Contacts { query, sel, draft } => contacts(s, query, *sel, draft.is_some()),
+        Screen::FoundRelays { urls } => found_relays(s, urls),
         Screen::PinHint => boxed(s, col().gap(10.0)
             .child(title("Deixe a bolinha à vista"))
             .child(small("O Windows esconde ícones novos na setinha ^ da barra. Arraste a bolinha de lá para a barra: assim você vê quando alguém quer se conectar."))
@@ -137,6 +138,26 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
 
 /// A person's little orb, the prototype's `.mo`: their colour glowing on black.
 fn orb(s: &State, email: &str) -> El { el().size(28.0, 28.0).radius(14.0).pixels(&s.orb_px(email)) }
+
+/// A colleague's orb carries a dot: green online, amber in "não perturbe".
+fn orb_with_status(s: &State, email: &str, status: Option<proto::msg::Status>) -> El {
+    let Some(st) = status else { return orb(s, email) };
+    let dot = if st == proto::msg::Status::Dnd { c("#FF9F0A") } else { green() };
+    col().size(28.0, 28.0).radius(14.0).pixels(&s.orb_px(email)).justify_end().items_end()
+        .child(el().size(10.0, 10.0).radius(5.0).fill(dot).border(1.5, Color::BLACK))
+}
+
+/// Relays that answered on this network: one row each; a press points this PC at it.
+fn found_relays(s: &State, urls: &[String]) -> El {
+    let mut b = col().gap(10.0).child(title("Achei o Handoff na rede")).child(small("Escolha por qual entrar"));
+    for (i, url) in urls.iter().enumerate() {
+        let u = url.clone();
+        b = b.child(row().key(&format!("relay-{i}")).h(40.0).px(12.0).radius(12.0).center_y().fill(Color::WHITE.alpha(0.06))
+            .child(line(url.trim_start_matches("http://").to_string(), type_::BODY, Color::WHITE).grow(1.0))
+            .on_press(move |s: &mut State| s.act(Action::UseRelay(u.clone()))));
+    }
+    boxed(s, b.child(button("relays-back", "Voltar", false).on_press(|s: &mut State| s.act(Action::Back))))
+}
 
 /// The prototype's panel: a segmented control (Conexões n/3 | Caixa postal with a red count),
 /// then the connections with their link button, or the mailbox with its bin.
@@ -239,7 +260,8 @@ fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
         LoginStep::Email => b.child(small("Use o e-mail do trabalho"))
             .child(text_input(&s.email, type_::BODY).key("email").single_line().color(Color::WHITE).placeholder("voce@empresa.com", grey())
                 .on_edit(|s: &mut State| &mut s.email).on_submit(|s: &mut State, _| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) }))
-            .child(button("login-next", "Enviar código", true).on_press(|s: &mut State| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) })),
+            .child(button("login-next", "Enviar código", true).on_press(|s: &mut State| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) }))
+            .child(text("Procurar o Handoff na rede").key("find-relays").font(type_::LABEL).color(blue()).on_press(|s: &mut State| s.act(Action::FindRelays))),
         LoginStep::Code => b.child(small("Digite o código de 6 dígitos — chega por e-mail ou, na rede local, na janela do relay"))
             .child(text_input(&s.code, type_::TITLE).key("code").single_line().color(Color::WHITE).placeholder("000000", grey())
                 .on_edit(|s: &mut State| &mut s.code).on_submit(|s: &mut State, _| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) }))
@@ -293,6 +315,7 @@ fn switch(key: &str, on: bool) -> El {
 fn settings(s: &State) -> El {
     use trayui::ui::HostState;
     let dnd = s.ui.dnd;
+    let visible = s.ui.visible;
     let label = |t: &str| text(t.to_string()).font(type_::BODY).color(Color::WHITE).grow(1.0);
     let mut b = col().gap(12.0)
         .child(row().gap(8.0).center_y()
@@ -305,7 +328,9 @@ fn settings(s: &State) -> El {
                 .border(if on { 2.0 } else { 0.0 }, Color::WHITE)
                 .on_press(move |s: &mut State| s.act(Action::SetHue(h)))
         })))
-        .child(row().center_y().child(label("Não perturbe")).child(switch("dnd", dnd).on_press(move |s: &mut State| s.act(Action::SetDnd(!dnd)))));
+        .child(row().center_y().child(label("Não perturbe")).child(switch("dnd", dnd).on_press(move |s: &mut State| s.act(Action::SetDnd(!dnd)))))
+        .child(row().center_y().gap(8.0).child(label("Aparecer nas sugestões da empresa").wrap().shrink())
+            .child(switch("visible", visible).on_press(move |s: &mut State| s.act(Action::SetVisible(!visible)))));
     // this network's relay: friends install from it and log in with the codes shown here
     let hosting = matches!(s.ui.host, HostState::Starting | HostState::On { .. });
     b = b.child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.1)))
@@ -366,7 +391,7 @@ fn contacts(s: &State, query: &str, sel: usize, sending: bool) -> El {
             .on_submit(|s: &mut State, _| { if let Screen::Contacts { sel, .. } = s.ui.screen { s.act(Action::ContactPick(sel)) } }));
     let mut list = col().gap(0.0);
     let mut i = 0usize;
-    for (label, rows) in s.ui.contacts.sections(query) {
+    for (label, rows) in s.ui.contacts.sections(query, &s.ui.people) {
         if rows.is_empty() { continue }
         list = list.child(text(label).font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)).px(10.0).pt(10.0).pb(4.0));
         for r in rows {
@@ -376,7 +401,7 @@ fn contacts(s: &State, query: &str, sel: usize, sending: bool) -> El {
             let sub = if r.invite { "recebe um convite por e-mail".to_string() } else { r.email.clone() };
             let mut li = row().key(&format!("contact-{idx}")).h(44.0).px(10.0).gap(10.0).radius(12.0).center_y()
                 .fill(if idx == sel { Color::WHITE.alpha(0.08) } else { Color::TRANSPARENT })
-                .child(orb(s, &r.email))
+                .child(orb_with_status(s, &r.email, r.online))
                 .child(col().grow(1.0).shrink().child(line(name, type_::BODY, Color::WHITE)).child(line(sub, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                 .on_press(move |s: &mut State| s.act(Action::ContactPick(idx)));
             if !r.invite {

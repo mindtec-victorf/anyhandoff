@@ -187,6 +187,16 @@ impl State {
         });
     }
 
+    /// Asks the network who hosts a Handoff relay, off the UI thread; the answer comes back as `RelaysFound`.
+    fn scan(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            let target = local::discover::BROADCAST.parse().expect("broadcast address");
+            let urls = local::discover::discover(target, Duration::from_millis(800));
+            h.update(move |s, tx| { s.act(Action::RelaysFound(urls)); tx.animated(); });
+        });
+    }
+
     /// The app opens hosting again if it was hosting when it closed.
     pub fn resume_hosting(&mut self) { if matches!(self.ui.host, trayui::ui::HostState::Starting) && self.relay.is_none() { self.start_hosting() } }
 
@@ -234,6 +244,7 @@ impl State {
 
     /// After any change: tell the shell when visibility or the tray state moved, and keep contacts on disk.
     pub fn after(&mut self) {
+        if std::mem::take(&mut self.ui.scan) { self.scan() }
         self.sync_edits();
         let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue };
         if self.last.is_none_or(|l| !l.visible) && now.visible { self.opened_at = Some(self.t) }

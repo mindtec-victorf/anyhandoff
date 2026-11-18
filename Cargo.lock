@@ -1254,6 +1254,7 @@ dependencies = [
  "client",
  "futures-util",
  "lettre",
+ "local",
  "proto",
  "rand 0.8.8",
  "redb",

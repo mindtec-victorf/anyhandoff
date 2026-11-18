@@ -150,6 +150,9 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("working", Screen::Working { text: "Entregando em Documentação do Faça Acontecer…".into(), until: 99.0 }),
         ("contacts", Screen::Contacts { query: String::new(), sel: 0, draft: None }),
         ("choose", Screen::Contacts { query: String::new(), sel: 1, draft: Some(trayui::ui::Draft { files: vec!["C:/a.png".into()], note: "veja".into() }) }),
+        ("contacts-company", Screen::Contacts { query: String::new(), sel: 0, draft: None }),
+        ("found-relays", Screen::FoundRelays { urls: vec!["http://192.168.15.14:8787".into(), "http://192.168.100.200:8787".into()] }),
+        ("login-searching", Screen::Working { text: "Procurando o Handoff na rede…".into(), until: 99.0 }),
         ("choose-invite", Screen::Contacts { query: "novo.colega.de.trabalho@ifsolucoes.com".into(), sel: 0, draft: Some(trayui::ui::Draft { files: vec![], note: "oi".into() }) }),
     ];
     let mut breaks = vec![];
@@ -166,6 +169,9 @@ fn every_screen_keeps_its_text_inside_the_box() {
         s.ui.contacts.used("ana@ifsolucoes.com");
         for i in 0..8 { s.ui.contacts.used(&format!("colega.numero.{i}@ifsolucoes.com")) }
         if name == "compose-typing" { s.to = rune::TextEdit::new("c"); }
+        if name == "contacts-company" {
+            s.ui.people = (1..=5).map(|i| proto::msg::Person { email: format!("colega.da.empresa.{i}@ifsolucoes.com"), status: if i == 2 { proto::msg::Status::Dnd } else { proto::msg::Status::Available } }).collect();
+        }
         if name == "settings-host" {
             s.ui.host = trayui::ui::HostState::On { url: "http://192.168.15.14:8787".into() };
             s.codes = vec![("bob.henrique.de.oliveira@ifsolucoes.com".into(), "123456".into()), ("ana@ifsolucoes.com".into(), "654321".into())];

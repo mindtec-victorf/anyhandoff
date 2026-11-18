@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use local::{ConnView, LocalChat, LocalEvent, LocalReq, MailView};
-use proto::msg::{FailReason, Kind, PairState};
+use proto::msg::{FailReason, Kind, PairState, Person};
 
 use crate::contacts::{Contacts, valid_email};
 
@@ -51,6 +51,8 @@ pub enum Screen {
     /// lands (then a pill) or `until` passes.
     Working { text: String, until: f64 },
     Disconnected,
+    /// Relays that answered on the network: the person picks the one to use.
+    FoundRelays { urls: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +61,8 @@ pub enum Action {
     TrayClick, TrayRightClick, MenuContacts, SendTo(String), ChooseContact, ContactQuery(String), ContactMove(i32), ContactPick(usize), Back, DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
+    /// "Procurar o Handoff na rede"; its answer: the relays found (none: ask for the invite).
+    FindRelays, RelaysFound(Vec<String>), UseRelay(String), SetVisible(bool),
 }
 
 /// What the asking side reads when its pairing ends.
@@ -141,11 +145,17 @@ pub struct Ui {
     queue: VecDeque<Request>,
     /// Who the loose send in flight goes to, until the daemon answers.
     sending: Option<String>,
+    /// Colleagues online in the same company, as the relay last listed them.
+    pub people: Vec<Person>,
+    /// Whether this PC shows up in its colleagues' list ("Aparecer nas sugestões da empresa").
+    pub visible: bool,
+    /// The app should look for relays on the network (it runs the search, then `RelaysFound`).
+    pub scan: bool,
 }
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None, people: vec![], visible: true, scan: false }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -190,15 +200,20 @@ impl Ui {
 
     pub fn on_event(&mut self, ev: LocalEvent, now: f64) -> Vec<LocalReq> {
         match ev {
-            LocalEvent::State { email, dnd, conns, mailbox, .. } => {
+            LocalEvent::State { email, dnd, conns, mailbox, visible } => {
                 let signed_in = email.clone().filter(|_| matches!(self.screen, Screen::Login { .. }));
-                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox;
+                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox; self.visible = visible;
                 if let Some(e) = signed_in { self.pill(format!("Entrou como {e}"), now); }
                 vec![]
             }
             LocalEvent::Mailbox { items } => { self.mailbox_count = items.len(); self.mailbox = items; vec![] }
             LocalEvent::CodeSent => { if let Screen::Login { step, error, .. } = &mut self.screen { *step = LoginStep::Code; *error = None; } vec![] }
+            // the relay never answered (an HTTP answer starts "request_code:"): look for one nearby
+            LocalEvent::LoginError { code } if matches!(self.screen, Screen::Login { step: LoginStep::Email, .. }) && !code.starts_with("request_code:") => {
+                self.act(Action::FindRelays, now)
+            }
             LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(format!("Não deu certo: {code}")); } vec![] }
+            LocalEvent::Directory { people } => { self.people = people; vec![] }
             LocalEvent::Pairing { pkg, peer: Some(peer), state } => {
                 if self.busy_with_request() { return vec![]; }
                 // a failed call waits for the person's choice (discard or mailbox, spec §12)
@@ -270,7 +285,11 @@ impl Ui {
                 self.screen = if matches!(self.screen, Screen::Menu) { Screen::Hidden } else { Screen::Menu };
                 vec![]
             }
-            Action::MenuContacts => { if !self.busy_with_request() { self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: None } } vec![] }
+            Action::MenuContacts => {
+                if self.busy_with_request() { return vec![] }
+                self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: None };
+                vec![LocalReq::Directory]
+            }
             // step two of a send: who it goes to (straight out when the recipient is already known)
             Action::ChooseContact => {
                 let Screen::Compose { files, note, to, error } = &mut self.screen else { return vec![] };
@@ -278,19 +297,19 @@ impl Ui {
                 if !to.trim().is_empty() { return self.act(Action::Send, now) }
                 let draft = Draft { files: files.clone(), note: note.clone() };
                 self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: Some(draft) };
-                vec![]
+                vec![LocalReq::Directory]
             }
             Action::ContactQuery(q) => { if let Screen::Contacts { query, sel, .. } = &mut self.screen { *query = q; *sel = 0; } vec![] }
             Action::ContactMove(d) => {
                 let Screen::Contacts { query, sel, .. } = &self.screen else { return vec![] };
-                let n = self.contacts.flat(query).len();
+                let n = self.contacts.flat(query, &self.people).len();
                 let to = (*sel as i64 + d as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
                 if let Screen::Contacts { sel, .. } = &mut self.screen { *sel = to }
                 vec![]
             }
             Action::ContactPick(i) => {
                 let Screen::Contacts { query, draft, .. } = &self.screen else { return vec![] };
-                let Some(row) = self.contacts.flat(query).into_iter().nth(i) else { return vec![] };
+                let Some(row) = self.contacts.flat(query, &self.people).into_iter().nth(i) else { return vec![] };
                 match draft.clone() {
                     Some(d) => self.send_to(row.email, d.files, d.note, now),
                     None => { self.compose_screen(row.email); vec![] }
@@ -300,6 +319,7 @@ impl Ui {
                 self.screen = match std::mem::replace(&mut self.screen, Screen::Hidden) {
                     Screen::Contacts { draft: Some(d), .. } => Screen::Compose { files: d.files, note: d.note, to: String::new(), error: None },
                     Screen::Contacts { .. } => Screen::Hidden,
+                    Screen::FoundRelays { .. } => Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: None },
                     other => other,
                 };
                 vec![]
@@ -384,6 +404,18 @@ impl Ui {
                 self.send_to(to, files, note, now)
             }
             Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
+            Action::FindRelays => {
+                self.scan = true;
+                self.screen = Screen::Working { text: "Procurando o Handoff na rede…".into(), until: now + WORK_SECS };
+                vec![]
+            }
+            Action::RelaysFound(urls) if urls.is_empty() => {
+                self.screen = Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: Some("Peça o convite a quem hospeda o Handoff".into()) };
+                vec![]
+            }
+            Action::RelaysFound(urls) => { self.screen = Screen::FoundRelays { urls }; vec![] }
+            Action::UseRelay(url) => { self.login_screen(); vec![LocalReq::SetRelay { url }] }
+            Action::SetVisible(on) => { self.visible = on; vec![LocalReq::SetVisible { visible: on }] }
         }
     }
 
@@ -784,7 +816,7 @@ mod tests {
         let mut u = with_contacts();
         u.act(Action::MenuNewSend, 1.0);
         u.act(Action::Note("veja".into()), 1.1);
-        assert_eq!(u.act(Action::ChooseContact, 1.2), vec![]);
+        assert_eq!(u.act(Action::ChooseContact, 1.2), vec![LocalReq::Directory]);
         assert!(matches!(&u.screen, Screen::Contacts { draft: Some(d), .. } if d.note == "veja"));
         // the list shows Recentes: bob (latest) then ana
         let out = u.act(Action::ContactPick(0), 1.3);
@@ -940,5 +972,70 @@ mod tests {
         assert!(u.tray() != TrayState::Out);
         u.tick(62.0);
         assert!(matches!(u.screen, Screen::Hidden), "gives up after 60 s");
+    }
+
+    fn person(e: &str) -> proto::msg::Person { proto::msg::Person { email: e.into(), status: proto::msg::Status::Available } }
+
+    #[test]
+    fn found_relays_let_the_person_choose() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::RelaysFound(vec!["http://192.168.0.2:8787".into(), "http://192.168.0.9:8787".into()]), 1.0);
+        assert!(matches!(&u.screen, Screen::FoundRelays { urls } if urls.len() == 2));
+        assert_eq!(u.act(Action::UseRelay("http://192.168.0.9:8787".into()), 1.1), vec![LocalReq::SetRelay { url: "http://192.168.0.9:8787".into() }]);
+        assert!(matches!(u.screen, Screen::Login { .. }));
+    }
+
+    #[test]
+    fn nothing_found_points_to_the_invite() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::RelaysFound(vec![]), 1.0);
+        assert!(matches!(&u.screen, Screen::Login { error: Some(e), .. } if e == "Peça o convite a quem hospeda o Handoff"), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn colleagues_appear_under_your_company() {
+        let mut u = with_contacts();
+        u.on_event(LocalEvent::Directory { people: vec![person("ana@m.com"), person("bia@m.com")] }, 1.0);
+        let s = u.contacts.sections("", &u.people);
+        let company = s.iter().find(|x| x.0 == "Da sua empresa").expect("section");
+        // ana is already in Recentes: she is not repeated
+        assert_eq!(company.1.iter().map(|r| r.email.as_str()).collect::<Vec<_>>(), ["bia@m.com"]);
+        assert!(company.1[0].online.is_some());
+    }
+
+    #[test]
+    fn opening_contacts_asks_for_the_directory() {
+        let mut u = with_contacts();
+        assert_eq!(u.act(Action::MenuContacts, 1.0), vec![LocalReq::Directory]);
+        u.act(Action::MenuNewSend, 1.1);
+        u.act(Action::Note("oi".into()), 1.2);
+        assert_eq!(u.act(Action::ChooseContact, 1.3), vec![LocalReq::Directory]);
+    }
+
+    #[test]
+    fn showing_up_for_colleagues_is_a_switch() {
+        let mut u = online();
+        assert!(u.visible);
+        assert_eq!(u.act(Action::SetVisible(false), 1.0), vec![LocalReq::SetVisible { visible: false }]);
+        assert!(!u.visible);
+    }
+
+    #[test]
+    fn an_unreachable_relay_starts_the_search() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        u.act(Action::LoginEmail("a@m.com".into()), 1.1);
+        u.on_event(LocalEvent::LoginError { code: "error sending request".into() }, 1.2);
+        assert!(u.scan);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text.contains("Procurando")));
+        // the relay answered with a refusal: that is said, not searched
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        u.on_event(LocalEvent::LoginError { code: "request_code: 429".into() }, 1.2);
+        assert!(!u.scan);
     }
 }
