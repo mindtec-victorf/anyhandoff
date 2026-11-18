@@ -131,7 +131,7 @@ async fn next(ws: &mut Ws) -> anyhow::Result<LocalEvent> {
 }
 
 fn print_state(e: &LocalEvent) {
-    if let LocalEvent::State { email, dnd, conns, mailbox } = e {
+    if let LocalEvent::State { email, dnd, conns, mailbox, .. } = e {
         println!("Conta: {}{}", email.as_deref().unwrap_or("(não entrou)"), if *dnd { " · não perturbe" } else { "" });
         println!("Conexões: {} de 3 · caixa postal: {mailbox}", conns.len());
         for c in conns { println!("  {} · {} ({}) ↔ {}", c.id, c.peer, c.peer_chat, c.my_chat); }
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn a_state_broadcast_answers_only_end() {
-        let st = LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0 };
+        let st = LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true };
         assert!(answers(&LocalReq::End { conn: "k1".into() }, &st));
         assert!(!answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &st));
         assert!(answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &LocalEvent::Ok));

@@ -77,6 +77,8 @@ impl Gate {
         let mut out = vec![Action::Ui(self.state_event())];
         // a new session: restore do-not-disturb and ask again for keys requested while offline
         if self.dnd { out.push(Action::Relay(ClientMsg::SetStatus { status: proto::msg::Status::Dnd })); }
+        // and staying out of colleagues' directory (the relay forgets it when a session ends)
+        if self.state.hidden { out.push(Action::Relay(ClientMsg::SetVisible { visible: false })); }
         let mut pending: Vec<String> = self.waiting_key.keys().chain(self.waiting_say.keys()).cloned().collect();
         pending.sort(); pending.dedup();
         out.extend(pending.into_iter().map(|email| Action::Relay(ClientMsg::PubkeyOf { email })));

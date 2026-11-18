@@ -92,6 +92,12 @@ impl Gate {
     pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
         match req {
             LocalReq::SetDnd { on } => self.set_dnd(on),
+            LocalReq::Directory => vec![Action::Relay(ClientMsg::Directory)],
+            LocalReq::SetVisible { visible } => {
+                self.state.hidden = !visible;
+                self.store.set_state(&self.state);
+                vec![Action::Relay(ClientMsg::SetVisible { visible }), Action::Ui(self.state_event())]
+            }
             LocalReq::Pair { to, summary, message, files, my_chat, new } => {
                 // a chat already talking to that person keeps using the connection (files need a pairing)
                 match self.open_link(&to, &my_chat).filter(|_| !new && files.is_empty()) {
@@ -133,6 +139,7 @@ impl Gate {
             ServerMsg::Ended { conn } => self.ended(conn),
             ServerMsg::Recalled { pkg, ok } => vec![Action::Ui(LocalEvent::Recalled { pkg, ok })],
             ServerMsg::Welcome { email, conns } => self.welcome(email, conns),
+            ServerMsg::Directory { people } => vec![Action::Ui(LocalEvent::Directory { people })],
             _ => vec![],
         }
     }
@@ -153,7 +160,7 @@ impl Gate {
             let (peer, peer_chat) = if l.conn.a == me { (&l.conn.b, &l.conn.b_chat) } else { (&l.conn.a, &l.conn.a_chat) };
             ConnView { id: l.conn.id.clone(), peer: peer.clone(), peer_chat: peer_chat.clone(), my_chat: l.my_chat.clone() }
         }).collect();
-        LocalEvent::State { email: self.email.clone(), dnd: self.dnd, conns, mailbox: self.mailbox }
+        LocalEvent::State { email: self.email.clone(), dnd: self.dnd, conns, mailbox: self.mailbox, visible: !self.state.hidden }
     }
 }
 

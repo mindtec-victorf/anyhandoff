@@ -18,7 +18,7 @@ impl Default for Config { fn default() -> Self { Config { relay: "http://127.0.0
 pub struct ConnLink { pub conn: Conn, pub my_chat: String }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String> }
+pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String>, #[serde(default)] pub hidden: bool }
 
 #[derive(Clone)]
 pub struct DaemonStore { pub paths: Paths }

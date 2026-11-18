@@ -1,6 +1,8 @@
 //! What the tray app and the MCP server say to the daemon, and the sealed package body.
 pub mod prompt;
 
+fn yes() -> bool { true }
+
 use proto::msg::{Kind, PairState};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +44,10 @@ pub enum LocalReq {
     DiscardMail { pkg: String },
     /// Take back a package still in `to`'s mailbox (the failed call's "Descartar").
     Recall { pkg: String, to: String },
+    /// Who of my company is online now.
+    Directory,
+    /// Show up (or not) in colleagues' directory; kept across restarts.
+    SetVisible { visible: bool },
     Say { conn: String, text: String },
     End { conn: String },
     Conns,
@@ -51,7 +57,8 @@ pub enum LocalReq {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum LocalEvent {
-    State { email: Option<String>, dnd: bool, conns: Vec<ConnView>, mailbox: usize },
+    /// `visible`: shown in colleagues' directory ("Aparecer nas sugestões da empresa").
+    State { email: Option<String>, dnd: bool, conns: Vec<ConnView>, mailbox: usize, #[serde(default = "yes")] visible: bool },
     CodeSent,
     LoginError { code: String },
     Incoming { pkg: String, from: String, from_chat: String, kind: Kind, summary: String, files: usize, from_mailbox: bool },
@@ -68,6 +75,8 @@ pub enum LocalEvent {
     Recalled { pkg: String, ok: bool },
     /// A pairing request went through the connection already open with that person instead.
     Reused { conn: String },
+    /// Colleagues online now (the answer to `LocalReq::Directory`).
+    Directory { people: Vec<proto::msg::Person> },
     Error { code: String },
 }
 

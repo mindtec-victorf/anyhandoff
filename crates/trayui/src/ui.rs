@@ -190,7 +190,7 @@ impl Ui {
 
     pub fn on_event(&mut self, ev: LocalEvent, now: f64) -> Vec<LocalReq> {
         match ev {
-            LocalEvent::State { email, dnd, conns, mailbox } => {
+            LocalEvent::State { email, dnd, conns, mailbox, .. } => {
                 let signed_in = email.clone().filter(|_| matches!(self.screen, Screen::Login { .. }));
                 self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox;
                 if let Some(e) = signed_in { self.pill(format!("Entrou como {e}"), now); }
@@ -425,7 +425,7 @@ mod tests {
     fn online() -> Ui {
         let mut u = Ui::new(Contacts::default());
         u.connected(true);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 0.0);
         u
     }
     fn is_accept(r: &LocalReq) -> bool { matches!(r, LocalReq::Accept { .. }) }
@@ -514,11 +514,11 @@ mod tests {
         assert_eq!(u.tray(), TrayState::Out);
         u.connected(true);
         let conn = local::ConnView { id: "k".into(), peer: "v@m.com".into(), peer_chat: "x".into(), my_chat: "y".into() };
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn.clone()], mailbox: 2 }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn.clone()], mailbox: 2, visible: true }, 0.0);
         assert_eq!(u.tray(), TrayState::Mail);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn], mailbox: 0 }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn], mailbox: 0, visible: true }, 0.0);
         assert_eq!(u.tray(), TrayState::Live);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 0.0);
         assert_eq!(u.tray(), TrayState::Idle);
     }
 
@@ -585,7 +585,7 @@ mod tests {
         assert!(matches!(u.screen, Screen::Login { step: LoginStep::Code, .. }));
         assert_eq!(u.act(Action::LoginCode("12345".into()), 1.3), vec![], "five digits is not a code");
         assert_eq!(u.act(Action::LoginCode("123456".into()), 1.4), vec![LocalReq::Code { email: "c@m.com".into(), code: "123456".into() }]);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 1.5);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 1.5);
         assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Entrou como c@m.com"));
     }
 

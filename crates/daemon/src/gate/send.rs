@@ -227,6 +227,25 @@ mod tests {
     }
 
     #[test]
+    fn directory_goes_to_the_relay_and_back() {
+        let (_d, mut g) = gate();
+        assert_eq!(g.on_local(LocalReq::Directory), vec![Action::Relay(ClientMsg::Directory)]);
+        let people = vec![proto::msg::Person { email: "c@m.com".into(), status: Status::Available }];
+        assert_eq!(g.on_relay(ServerMsg::Directory { people: people.clone() }), vec![Action::Ui(LocalEvent::Directory { people })]);
+    }
+
+    #[test]
+    fn visibility_is_kept_and_resent_on_welcome() {
+        let (_d, mut g) = gate();
+        let out = g.on_local(LocalReq::SetVisible { visible: false });
+        assert!(out.contains(&Action::Relay(ClientMsg::SetVisible { visible: false })), "{out:?}");
+        assert!(out.iter().any(|a| matches!(a, Action::Ui(LocalEvent::State { visible: false, .. }))), "{out:?}");
+        assert!(g.store.state().hidden, "kept on disk");
+        let out = g.on_relay(ServerMsg::Welcome { email: "v@m.com".into(), conns: vec![] });
+        assert!(out.contains(&Action::Relay(ClientMsg::SetVisible { visible: false })), "{out:?}");
+    }
+
+    #[test]
     fn handoff_notices_say_they_need_no_answer() {
         let (_d, mut g) = gate();
         g.on_local(pair(vec![]));

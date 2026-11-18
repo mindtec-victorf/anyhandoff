@@ -12,7 +12,7 @@ fn signed_in() -> (State, mpsc::UnboundedReceiver<LocalReq>) {
     let (tx, rx) = mpsc::unbounded_channel();
     s.out = Some(tx);
     s.ui.connected(true);
-    s.ui.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+    s.ui.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 0.0);
     (s, rx)
 }
 

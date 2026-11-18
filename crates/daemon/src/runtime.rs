@@ -60,7 +60,7 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
             GateInput::Local(LocalReq::Logout) => {
                 store.set_token(None);
                 relink.notify_one();
-                let _ = events.send(LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0 });
+                let _ = events.send(LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true });
                 continue
             }
             GateInput::Local(req) => gate.on_local(req),
