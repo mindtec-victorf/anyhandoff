@@ -184,11 +184,14 @@ pub(crate) mod testkit {
     use super::Gate;
 
     /// A gate for v@m.com over a temp folder, with local chats "Docs FA" and "Telas do FA".
-    pub fn gate() -> (tempfile::TempDir, Gate) {
+    pub fn gate() -> (tempfile::TempDir, Gate) { gate_with(Arc::new(FakeAgents::with(&["Docs FA", "Telas do FA"]))) }
+
+    /// The same gate over `agents`, which the test keeps to rename or close chats.
+    pub fn gate_with(agents: Arc<FakeAgents>) -> (tempfile::TempDir, Gate) {
         let dir = tempfile::tempdir().unwrap();
         let store = DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
         store.set_config(&Config { email: Some("v@m.com".into()), ..Config::default() });
-        let g = Gate::new(store, Arc::new(FakeAgents::with(&["Docs FA", "Telas do FA"])));
+        let g = Gate::new(store, agents);
         (dir, g)
     }
 

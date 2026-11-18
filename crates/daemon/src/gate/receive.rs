@@ -41,7 +41,8 @@ impl Gate {
 
     pub(crate) fn link(&mut self, conn: Conn, my_chat: String) {
         self.state.conns.retain(|l| l.conn.id != conn.id);
-        self.state.conns.push(ConnLink { conn, my_chat });
+        let my_chat_id = self.agents.list().into_iter().find(|c| c.name == my_chat).map(|c| c.session_id).unwrap_or_default();
+        self.state.conns.push(ConnLink { conn, my_chat, my_chat_id });
         self.store.set_state(&self.state);
     }
 

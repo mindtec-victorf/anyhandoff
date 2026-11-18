@@ -15,7 +15,9 @@ pub struct Config { pub relay: String, pub email: Option<String> }
 impl Default for Config { fn default() -> Self { Config { relay: "http://127.0.0.1:8787".into(), email: None } } }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct ConnLink { pub conn: Conn, pub my_chat: String }
+pub struct ConnLink { pub conn: Conn, pub my_chat: String,
+    /// The chat's session id: a renamed chat is still found (links from before it have none).
+    #[serde(default)] pub my_chat_id: String }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String>, #[serde(default)] pub hidden: bool }

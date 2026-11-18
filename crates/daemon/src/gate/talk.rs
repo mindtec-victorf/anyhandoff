@@ -52,14 +52,27 @@ impl Gate {
     pub(crate) fn peer_in(&mut self, conn: String, from: String, text: &Sealed) -> Vec<Action> {
         let Some(link) = self.link_of(&conn) else { return vec![] };
         let Some(text) = open(&self.keys, text).ok().and_then(|b| String::from_utf8(b).ok()) else { return vec![] };
-        if !self.agents.list().iter().any(|c| c.name == link.my_chat) {
+        let Some(my_chat) = self.chat_of(&conn) else {
             if text.starts_with(super::NOTICE) { return vec![]; }
             let me = self.email.clone().unwrap_or_default();
             return self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora.", super::NOTICE, link.my_chat));
-        }
+        };
         let (_, peer_chat) = self.peer_of(&link.conn);
         let text = format!("{text}{}", super::reply_footer(&from, &conn));
-        vec![Action::Deliver { pkg: None, sender: sender_name(&from, &peer_chat), chat: link.my_chat, text }]
+        vec![Action::Deliver { pkg: None, sender: sender_name(&from, &peer_chat), chat: my_chat, text }]
+    }
+
+    /// The link's chat as it is called now: found by session id (it may have been renamed), else
+    /// by name; the link keeps the current name and id. `None` when the chat is closed.
+    pub(crate) fn chat_of(&mut self, conn: &str) -> Option<String> {
+        let chats = self.agents.list();
+        let l = self.state.conns.iter_mut().find(|l| l.conn.id == conn)?;
+        let now = chats.iter().find(|c| !l.my_chat_id.is_empty() && c.session_id == l.my_chat_id).or_else(|| chats.iter().find(|c| c.name == l.my_chat))?;
+        if (l.my_chat.as_str(), l.my_chat_id.as_str()) != (now.name.as_str(), now.session_id.as_str()) {
+            (l.my_chat, l.my_chat_id) = (now.name.clone(), now.session_id.clone());
+            self.store.set_state(&self.state);
+        }
+        Some(now.name.clone())
     }
 
     pub(crate) fn ended(&mut self, conn: String) -> Vec<Action> {
@@ -151,7 +164,7 @@ mod tests {
     #[test]
     fn closed_chat_answers_unavailable_and_delivers_nothing() {
         let (_d, mut g, peer) = linked();
-        g.state.conns[0].my_chat = "Chat fechado".into();
+        (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
         let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"oi").unwrap() });
         assert!(!out.iter().any(|a| matches!(a, Action::Deliver { .. })));
         assert!(peer_text(&out, &peer).contains("indisponível"));
@@ -175,7 +188,7 @@ mod tests {
     #[test]
     fn notices_are_never_answered() {
         let (_d, mut g, _peer) = linked();
-        g.state.conns[0].my_chat = "Chat fechado".into();
+        (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
         let notice = format!("{}O chat de c@m.com está indisponível agora.", crate::gate::NOTICE);
         let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), notice.as_bytes()).unwrap() });
         assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Peer { .. }))), "{out:?}");
@@ -201,5 +214,17 @@ mod tests {
     fn a_notice_that_lands_is_told_to_the_app() {
         let (_d, mut g, _peer) = linked();
         assert!(g.on_delivery(None, "Docs FA".into(), Ok(())).contains(&Action::Ui(LocalEvent::Delivered { pkg: String::new(), chat: "Docs FA".into() })));
+    }
+
+    #[test]
+    fn a_renamed_chat_still_receives() {
+        let agents = std::sync::Arc::new(crate::ports::fakes::FakeAgents::with(&["Docs FA"]));
+        let (_d, mut g) = crate::gate::testkit::gate_with(agents.clone());
+        g.link(Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas".into() }, "Docs FA".into());
+        agents.0.lock().unwrap()[0].name = "Docs FA (revisão)".into();
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"oi").unwrap() });
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { chat, .. } if chat == "Docs FA (revisão)")), "{out:?}");
+        // the link follows the new name, on screen and on disk
+        assert_eq!(g.store.state().conns[0].my_chat, "Docs FA (revisão)");
     }
 }
