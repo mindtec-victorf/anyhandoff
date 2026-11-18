@@ -146,7 +146,8 @@ impl Gate {
 
     pub fn on_delivery(&mut self, pkg: Option<String>, chat: String, result: Result<(), String>) -> Vec<Action> {
         let Some(pkg) = pkg else {
-            return match result { Ok(()) => vec![], Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: format!("{chat}: {reason}") })] };
+            // a notice into the asking chat (paired, reused): the app stops saying it is working
+            return match result { Ok(()) => vec![Action::Ui(LocalEvent::Delivered { pkg: String::new(), chat })], Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: format!("{chat}: {reason}") })] };
         };
         match result {
             Ok(()) => { self.state.delivered.push(pkg.clone()); self.store.set_state(&self.state); vec![Action::Ui(LocalEvent::Delivered { pkg, chat })] }
@@ -154,9 +155,17 @@ impl Gate {
         }
     }
 
+    /// The account left (sign-out, another relay): the app must not keep showing it.
+    /// Links stay on disk: signing in again to the same relay finds them live (`welcome`).
+    pub(crate) fn signed_out(&mut self) {
+        self.email = None;
+        self.pubkeys.clear(); self.waiting_key.clear(); self.waiting_say.clear(); self.origin.clear();
+    }
+
     pub(crate) fn state_event(&self) -> LocalEvent {
         let me = self.email.clone().unwrap_or_default();
-        let conns = self.state.conns.iter().map(|l| {
+        // signed out: the links wait on disk, but nobody is using them
+        let conns = self.state.conns.iter().filter(|_| self.email.is_some()).map(|l| {
             let (peer, peer_chat) = if l.conn.a == me { (&l.conn.b, &l.conn.b_chat) } else { (&l.conn.a, &l.conn.a_chat) };
             ConnView { id: l.conn.id.clone(), peer: peer.clone(), peer_chat: peer_chat.clone(), my_chat: l.my_chat.clone() }
         }).collect();

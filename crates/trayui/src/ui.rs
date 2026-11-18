@@ -256,6 +256,7 @@ impl Ui {
                 if let Some(n) = self.sending.take() { self.note(if to_mailbox { format!("Ficou na caixa postal de {n}") } else { format!("Enviado para {n}") }, now); }
                 vec![]
             }
+            LocalEvent::DeliveryFailed { reason, .. } => { self.note(format!("Não entregou: {reason}"), now); vec![] }
             LocalEvent::Error { code } => { self.sending = None; self.note(format!("Não foi: {code}"), now); vec![] }
             _ => vec![],
         }
@@ -1037,5 +1038,17 @@ mod tests {
         u.act(Action::TrayClick, 1.0);
         u.on_event(LocalEvent::LoginError { code: "request_code: 429".into() }, 1.2);
         assert!(!u.scan);
+    }
+
+    #[test]
+    fn a_failed_delivery_is_said() {
+        let mut u = online();
+        u.on_event(LocalEvent::Incoming { pkg: "p1".into(), from: "c@m.com".into(), from_chat: "Telas".into(), kind: Kind::Pairing, summary: "s".into(), files: 0, from_mailbox: false }, 0.0);
+        u.act(Action::Accept, 1.0);
+        u.on_event(LocalEvent::Chats { chats: vec![LocalChat { name: "Docs".into(), session_id: "a".into(), busy: false, app: true }] }, 1.1);
+        u.act(Action::Pick(0), 1.2);
+        assert!(matches!(u.screen, Screen::Working { .. }));
+        u.on_event(LocalEvent::DeliveryFailed { pkg: "p1".into(), reason: "o chat fechou".into() }, 2.0);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text.contains("Não entregou") && text.contains("o chat fechou")), "{:?}", u.screen);
     }
 }

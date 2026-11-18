@@ -10,7 +10,9 @@ pub fn valid_email(s: &str) -> bool {
 }
 
 /// Mail providers anyone can sign up to: sharing one is no company.
-const PUBLIC: [&str; 15] = ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "yahoo.com.br", "icloud.com", "me.com", "proton.me", "protonmail.com", "uol.com.br", "bol.com.br", "terra.com.br"];
+const PUBLIC: [&str; 31] = ["gmail.com", "googlemail.com", "outlook.com", "outlook.com.br", "hotmail.com", "hotmail.com.br", "live.com", "live.com.br", "msn.com",
+    "yahoo.com", "yahoo.com.br", "ymail.com", "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "aol.com", "gmx.com", "gmx.net", "zoho.com",
+    "yandex.com", "yandex.ru", "mail.com", "uol.com.br", "bol.com.br", "terra.com.br", "ig.com.br", "globo.com", "globomail.com", "r7.com"];
 
 /// The company an address belongs to: its domain, unless it is a public mail provider.
 pub fn corporate_domain(email: &str) -> Option<&str> {
@@ -46,5 +48,12 @@ mod tests {
         assert_eq!(corporate_domain("ana@gmail.com"), None);
         assert_eq!(corporate_domain("x@Outlook.COM"), None);
         assert_eq!(corporate_domain("nao-e-email"), None);
+    }
+
+    #[test]
+    fn regional_public_providers_are_not_companies() {
+        for e in ["a@hotmail.com.br", "a@outlook.com.br", "a@live.com.br", "a@ig.com.br", "a@globo.com", "a@aol.com", "a@gmx.com", "a@zoho.com", "a@yandex.com", "a@mail.com"] {
+            assert_eq!(corporate_domain(e), None, "{e}");
+        }
     }
 }

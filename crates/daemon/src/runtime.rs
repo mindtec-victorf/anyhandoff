@@ -60,7 +60,8 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
             GateInput::Local(LocalReq::SetRelay { url }) => {
                 if switch_relay(&store, &url) {
                     relink.notify_one();
-                    let _ = events.send(LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true });
+                    gate.signed_out();
+                    let _ = events.send(gate.state_event());
                 } else {
                     let _ = events.send(LocalEvent::Error { code: "bad_relay_url".into() });
                 }
@@ -69,7 +70,8 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
             GateInput::Local(LocalReq::Logout) => {
                 store.set_token(None);
                 relink.notify_one();
-                let _ = events.send(LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true });
+                gate.signed_out();
+                let _ = events.send(gate.state_event());
                 continue
             }
             GateInput::Local(req) => gate.on_local(req),

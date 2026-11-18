@@ -13,7 +13,8 @@ impl Gate {
 
     /// The connection `my_chat` already has with `to`, if any.
     pub(crate) fn open_link(&self, to: &str, my_chat: &str) -> Option<String> {
-        self.state.conns.iter().find(|l| l.my_chat == my_chat && self.peer_of(&l.conn).0 == to).map(|l| l.conn.id.clone())
+        let to = proto::email::normalize_email(to)?;
+        self.state.conns.iter().find(|l| l.my_chat == my_chat && *self.peer_of(&l.conn).0 == to).map(|l| l.conn.id.clone())
     }
 
     /// A pairing request to someone this chat already talks to: the message goes through the open
@@ -178,5 +179,27 @@ mod tests {
         let notice = format!("{}O chat de c@m.com está indisponível agora.", crate::gate::NOTICE);
         let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), notice.as_bytes()).unwrap() });
         assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Peer { .. }))), "{out:?}");
+    }
+
+    #[test]
+    fn asking_again_ignores_the_case_of_the_address() {
+        let (_d, mut g, _peer) = linked();
+        let mut req = pair_again(false, vec![]);
+        if let LocalReq::Pair { to, .. } = &mut req { *to = " C@M.com ".into() }
+        assert!(g.on_local(req).contains(&Action::Ui(LocalEvent::Reused { conn: "k1".into() })));
+    }
+
+    #[test]
+    fn signing_out_forgets_the_account_on_screen() {
+        let (_d, mut g, _peer) = linked();
+        g.state.hidden = true;
+        g.signed_out();
+        assert!(matches!(g.state_event(), LocalEvent::State { email: None, ref conns, visible: false, .. } if conns.is_empty()), "{:?}", g.state_event());
+    }
+
+    #[test]
+    fn a_notice_that_lands_is_told_to_the_app() {
+        let (_d, mut g, _peer) = linked();
+        assert!(g.on_delivery(None, "Docs FA".into(), Ok(())).contains(&Action::Ui(LocalEvent::Delivered { pkg: String::new(), chat: "Docs FA".into() })));
     }
 }

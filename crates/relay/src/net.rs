@@ -73,7 +73,9 @@ async fn download(State(st): State<AppState>, axum::extract::Path(name): axum::e
 /// Answers trays asking the local network "who's there?" (`proto::discovery`); ignores the rest.
 pub async fn answer_discovery(sock: tokio::net::UdpSocket) {
     let mut buf = [0u8; 64];
-    while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+    loop {
+        // Windows reports an earlier reply's ICMP "port unreachable" here: keep answering (a pause, never a spin)
+        let Ok((n, from)) = sock.recv_from(&mut buf).await else { tokio::time::sleep(std::time::Duration::from_millis(50)).await; continue };
         if &buf[..n] == proto::discovery::ASK { let _ = sock.send_to(proto::discovery::ANSWER, from).await; }
     }
 }
