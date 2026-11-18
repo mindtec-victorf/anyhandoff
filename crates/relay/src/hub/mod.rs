@@ -26,6 +26,8 @@ pub struct Hub {
     pub(crate) sessions: HashMap<SessionId, Sess>,
     pub(crate) by_email: HashMap<String, SessionId>,
     pub(crate) status: HashMap<String, Status>,
+    /// Who chose not to show up in their colleagues' directory (until they leave).
+    pub(crate) hidden: std::collections::HashSet<String>,
     /// Pairing requests opened from the mailbox: pkg → (from, from_chat, to). Accepting them has no deadline.
     pub(crate) opened: HashMap<String, (String, String, String)>,
     pub(crate) pending: HashMap<String, pairing::Pending>,
@@ -37,7 +39,7 @@ pub(crate) fn err(sid: SessionId, code: &str) -> Out { Out::To(sid, ServerMsg::E
 
 impl Hub {
     pub fn new(t: Timings, store: Arc<dyn Store>) -> Hub {
-        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new(), opened: HashMap::new(), pending: HashMap::new(), failed: HashMap::new() }
+        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new(), hidden: Default::default(), opened: HashMap::new(), pending: HashMap::new(), failed: HashMap::new() }
     }
 
     pub fn handle(&mut self, now: u64, sid: SessionId, msg: ClientMsg) -> Vec<Out> {
@@ -49,6 +51,8 @@ impl Hub {
             ClientMsg::Hello { pubkey, status } => self.hello(sid, &email, &pubkey, status),
             ClientMsg::Heartbeat => vec![],
             ClientMsg::SetStatus { status } => { self.status.insert(email, status); vec![] }
+            ClientMsg::SetVisible { visible } => { if visible { self.hidden.remove(&email); } else { self.hidden.insert(email); } vec![] }
+            ClientMsg::Directory => vec![Out::To(sid, ServerMsg::Directory { people: self.directory(now, &email) })],
             ClientMsg::PubkeyOf { email: who } => self.pubkey_of(sid, &who),
             ClientMsg::Send { pkg, to, kind, from_chat, summary, body } =>
                 self.send(now, sid, send::Package { pkg, from: email, to, kind, from_chat, summary, body }),
