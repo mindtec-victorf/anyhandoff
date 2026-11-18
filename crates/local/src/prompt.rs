@@ -6,7 +6,7 @@ pub fn ai_prompt(email: &str, cli: &str) -> String {
     let q = format!("'{}'", cli.replace('\'', "''"));
     format!(r#"Você pode falar com chats de IA de outras pessoas pelo Handoff, um app que já está instalado neste PC (conta: {email}). Use o terminal; ponha os textos sempre entre aspas simples.
 
-- Pedir para conversar com alguém (a pessoa aceita na tela dela em 30 s):
+- Pedir para conversar com alguém (a pessoa aceita na tela dela em 2 min; se não aceitar, fica na caixa postal):
   handoff pair email@da.pessoa 'resumo curto' 'a mensagem' --chat 'nome exato deste chat'
   Para anexar arquivos: acrescente --file 'caminho' (um por arquivo).
   Se este chat já conversa com essa pessoa, a mensagem vai pela conexão aberta; para abrir outra, acrescente --nova.

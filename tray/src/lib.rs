@@ -25,7 +25,7 @@ pub const SPRING: Spring = Spring::new(0.434, 0.241);
 
 /// What the shell thread applies: show/hide the box and redraw the tray icon.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool, pub hue: f32 }
+pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool, pub hue: f32, pub focus: bool }
 
 pub struct State {
     pub ui: Ui,
@@ -246,7 +246,7 @@ impl State {
     pub fn after(&mut self) {
         if std::mem::take(&mut self.ui.scan) { self.scan() }
         self.sync_edits();
-        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue };
+        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue, focus: trayui::ui::wants_focus(&self.ui.screen) };
         if self.last.is_none_or(|l| !l.visible) && now.visible { self.opened_at = Some(self.t) }
         if self.last != Some(now) {
             self.last = Some(now);
@@ -431,8 +431,12 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
                     if let (Some(t), Some(&(scale, display))) = (&tray, SCREEN.get()) {
                         if let Some(rect) = t.icon_rect() { handle.set_position(anchor(rect, scale, display)) }
                     }
-                    handle.open()
+                    // a pill or a request shows without taking the keyboard from where the person types
+                    if sh.focus { handle.open() } else { handle.show() }
                 } else { handle.close() }
+            } else if sh.visible && sh.focus && shown.is_some_and(|p| !p.focus) {
+                // a request the person clicked becomes the chat list: now it may take the keyboard
+                handle.focus()
             }
             shown = Some(sh);
         }

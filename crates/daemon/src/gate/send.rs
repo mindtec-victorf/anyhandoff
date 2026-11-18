@@ -13,7 +13,7 @@ fn reason_pt(r: FailReason) -> &'static str {
         FailReason::Busy => "está ocupado",
         FailReason::Dnd => "está em não perturbe — ficou na caixa postal",
         FailReason::NotShown => "o pedido não chegou à tela dele",
-        FailReason::NoAnswer => "não respondeu em 30 s",
+        FailReason::NoAnswer => "não respondeu em 2 min",
         FailReason::Limit => "limite de 3 conexões atingido",
     }
 }
@@ -98,7 +98,10 @@ impl Gate {
         let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), peer, state: state.clone() })];
         let final_text = match &state {
             PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, rode no terminal: {} say {} 'sua mensagem'.", conn.b, conn.b_chat, super::cli(), super::conn_arg(&conn.id))),
-            PairState::Failed { reason, .. } => self.origin.get(&pkg).map(|(_, peer)| format!("O pareamento com {peer} não aconteceu: {}.", reason_pt(*reason))),
+            PairState::Failed { reason, in_mailbox } => self.origin.get(&pkg).map(|(_, peer)| {
+                let parked = if *in_mailbox && *reason != FailReason::Dnd { " — ficou na caixa postal; a pessoa abre quando voltar" } else { "" };
+                format!("O pareamento com {peer} não aconteceu: {}{parked}.", reason_pt(*reason))
+            }),
             _ => None,
         };
         if let PairState::Paired { conn } = &state {
@@ -171,8 +174,8 @@ mod tests {
         g.on_local(pair(vec![]));
         let out = with_key(&mut g, &KeyPair::generate());
         let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!() };
-        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: false } });
-        let told = out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "Handoff" && chat == "Docs FA" && text.contains("não respondeu em 30 s")));
+        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: true } });
+        let told = out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "Handoff" && chat == "Docs FA" && text.contains("não respondeu em 2 min") && text.contains("ficou na caixa postal")));
         assert!(told, "{out:?}");
         let conn = Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas do FA".into() };
         // the key is cached now: the second request goes out at once

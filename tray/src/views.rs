@@ -43,8 +43,8 @@ fn button(key: &str, label: &str, primary: bool) -> El {
         .child(text(label.to_string()).font(type_::BODY).color(Color::WHITE))
 }
 
-/// Share of the 30 s still left: 1.0 just shown, 0.0 run out.
-pub fn clock_fraction(t: f64, deadline: f64) -> f32 { ((deadline - t) / 30.0).clamp(0.0, 1.0) as f32 }
+/// Share of the 2 min still left: 1.0 just shown, 0.0 run out.
+pub fn clock_fraction(t: f64, deadline: f64) -> f32 { ((deadline - t) / 120.0).clamp(0.0, 1.0) as f32 }
 
 /// The countdown: a white wedge that shrinks clockwise from the top.
 fn clock(f: f32) -> El {

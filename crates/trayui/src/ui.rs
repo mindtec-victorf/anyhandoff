@@ -88,7 +88,7 @@ pub fn fail_text(screen: &Screen) -> Option<(String, String)> {
         FailReason::Busy => (format!("{n} está ocupado"), "Ele está em outra conversa".to_string()),
         FailReason::Dnd => (format!("{n} está ocupado"), "Em não perturbe".to_string()),
         FailReason::NotShown => (format!("Não chegou à tela de {n}"), "O app recebeu, mas não exibiu em 10 s".to_string()),
-        FailReason::NoAnswer => (format!("{n} não respondeu"), "O pedido ficou 30 s na tela".to_string()),
+        FailReason::NoAnswer => (format!("{n} não respondeu"), "Ficou 2 min na tela; está na caixa postal dele".to_string()),
         FailReason::Limit => ("Limite de 3 conexões".to_string(), "Encerre uma para parear".to_string()),
     };
     Some((t, l))
@@ -103,6 +103,12 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
         })),
         _ => None,
     }
+}
+
+/// Whether the box takes the keyboard when it shows. What arrives on its own (a pill, the dots,
+/// a request, a call's outcome) never does: the person may be typing elsewhere (Alice, 18/11).
+pub fn wants_focus(screen: &Screen) -> bool {
+    !matches!(screen, Screen::Hidden | Screen::Pill { .. } | Screen::Working { .. } | Screen::Incoming { .. } | Screen::Calling { .. } | Screen::Disconnected | Screen::PinHint)
 }
 
 /// How a chat reads in the list: its name and where it lives.
@@ -1050,5 +1056,25 @@ mod tests {
         assert!(matches!(u.screen, Screen::Working { .. }));
         u.on_event(LocalEvent::DeliveryFailed { pkg: "p1".into(), reason: "o chat fechou".into() }, 2.0);
         assert!(matches!(&u.screen, Screen::Pill { text, .. } if text.contains("Não entregou") && text.contains("o chat fechou")), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn no_answer_says_two_minutes_and_the_mailbox() {
+        let s = Screen::Calling { pkg: "q".into(), peer: "bob@m.com".into(), state: PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: true } };
+        assert_eq!(fail_text(&s), Some(("bob não respondeu".into(), "Ficou 2 min na tela; está na caixa postal dele".into())));
+    }
+
+    #[test]
+    fn what_arrives_on_its_own_never_takes_the_keyboard() {
+        let mut u = online();
+        // the person may be typing elsewhere: a pill, the dots or a request show without focus
+        u.pill("Entregue em Docs", 1.0);
+        assert!(!wants_focus(&u.screen));
+        u.on_event(LocalEvent::Incoming { pkg: "p1".into(), from: "c@m.com".into(), from_chat: "T".into(), kind: Kind::Pairing, summary: "s".into(), files: 0, from_mailbox: false }, 2.0);
+        assert!(!wants_focus(&u.screen));
+        // what the person opened takes it: typing and click-elsewhere-closes need it
+        u.act(Action::Accept, 3.0);
+        assert!(wants_focus(&u.screen), "the chat list has a search field");
+        for s in [Screen::Menu, Screen::Settings, Screen::Panel { tab: Tab::Conns }, Screen::Contacts { query: String::new(), sel: 0, draft: None }] { assert!(wants_focus(&s), "{s:?}") }
     }
 }

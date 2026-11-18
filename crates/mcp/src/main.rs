@@ -14,7 +14,7 @@ const MY_CHAT: &str = "Your own session name, exactly as ListAgents shows it in 
 fn tools() -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     json!([
-        {"name": "handoff_pair", "description": "Ask a colleague's Claude chat to pair with this chat (they accept on their PC within 30 s). Returns at once; the outcome arrives later in this chat as a message from Handoff.",
+        {"name": "handoff_pair", "description": "Ask a colleague's Claude chat to pair with this chat (they accept on their PC within 2 min; otherwise it waits in their mailbox). Returns at once; the outcome arrives later in this chat as a message from Handoff.",
          "inputSchema": {"type": "object", "required": ["to_email", "summary", "message", "my_chat"], "properties": {
             "to_email": s("The colleague's email."), "summary": s("One short line saying what this is about; shown on their screen."),
             "message": s("The handoff itself."), "my_chat": s(MY_CHAT),

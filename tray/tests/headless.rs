@@ -44,9 +44,9 @@ fn clicking_accept_then_a_chat_sends_accept() {
 
 #[test]
 fn the_countdown_wedge_shrinks() {
-    assert_eq!(views::clock_fraction(10.0, 40.0), 1.0);
-    assert!((views::clock_fraction(25.0, 40.0) - 0.5).abs() < 1e-6);
-    assert_eq!(views::clock_fraction(41.0, 40.0), 0.0);
+    assert_eq!(views::clock_fraction(10.0, 130.0), 1.0);
+    assert!((views::clock_fraction(70.0, 130.0) - 0.5).abs() < 1e-6);
+    assert_eq!(views::clock_fraction(131.0, 130.0), 0.0);
 }
 
 #[test]
