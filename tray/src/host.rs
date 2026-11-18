@@ -57,13 +57,16 @@ pub fn stop_adopted() {
     let _ = cmd.status();
 }
 
-/// Friends reach port 8787 only with an inbound rule, on private networks only (never café Wi-Fi):
-/// made once, Windows asks for permission.
+/// Friends reach port 8787 (TCP; UDP for "Procurar o Handoff na rede") only with inbound rules, on
+/// private networks only (never café Wi-Fi): the missing ones are made at once, Windows asks once.
 fn ensure_firewall() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let script = "if (-not (Get-NetFirewallRule -DisplayName 'Handoff relay' -ErrorAction SilentlyContinue)) { Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','New-NetFirewallRule -DisplayName ''Handoff relay'' -Direction Inbound -Protocol TCP -LocalPort 8787 -Profile Private,Domain -Action Allow' }";
+        let script = "$c=@(); \
+            if (-not (Get-NetFirewallRule -DisplayName 'Handoff relay' -ErrorAction SilentlyContinue)) { $c+='New-NetFirewallRule -DisplayName ''Handoff relay'' -Direction Inbound -Protocol TCP -LocalPort 8787 -Profile Private,Domain -Action Allow' }; \
+            if (-not (Get-NetFirewallRule -DisplayName 'Handoff descoberta' -ErrorAction SilentlyContinue)) { $c+='New-NetFirewallRule -DisplayName ''Handoff descoberta'' -Direction Inbound -Protocol UDP -LocalPort 8787 -Profile Private,Domain -Action Allow' }; \
+            if ($c) { Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-Command',($c -join '; ') }";
         let _ = Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]).creation_flags(0x0800_0000).spawn();
     }
 }
