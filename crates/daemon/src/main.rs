@@ -15,6 +15,10 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     eprintln!("handoffd: local api on {bind}, relay {}", store.config().relay);
     daemon::runtime::log_delivery(&store, "-", &format!("handoffd iniciou: claude = {bin}, relay = {}", store.config().relay));
-    let ports = Ports { agents: Arc::new(ClaudeAgents { bin: bin.clone().into() }), courier: Arc::new(ClaudeCourier { bin: bin.into() }) };
+    // under WSL the Windows chats are reached through the Windows claude.exe too
+    let mut bins: Vec<std::path::PathBuf> = vec![bin.clone().into()];
+    if std::env::var_os("WSL_DISTRO_NAME").is_some() { bins.extend(daemon::courier::windows_claude(std::path::Path::new("/mnt/c/Users"))) }
+    daemon::runtime::log_delivery(&store, "-", &format!("chats vistos por: {bins:?}"));
+    let ports = Ports { agents: Arc::new(ClaudeAgents { bins: bins.clone() }), courier: Arc::new(ClaudeCourier { bins }) };
     run(store, ports, listener).await
 }

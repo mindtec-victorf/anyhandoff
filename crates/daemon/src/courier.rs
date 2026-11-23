@@ -84,54 +84,112 @@ fn transcript_head(session_id: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-pub struct ClaudeAgents { pub bin: PathBuf }
-impl Agents for ClaudeAgents {
-    fn list(&self) -> Vec<LocalChat> {
-        match Command::new(&self.bin).args(["agents", "--json"]).stdin(Stdio::null()).output() {
-            Ok(o) if o.status.success() => parse_agents(&String::from_utf8_lossy(&o.stdout)).into_iter()
-                .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect(),
-            _ => vec![],
-        }
+/// The chats one `claude` sees (WSL and Windows each see only their own).
+fn chats_of(bin: &PathBuf) -> Vec<LocalChat> {
+    match Command::new(bin).args(["agents", "--json"]).stdin(Stdio::null()).output() {
+        Ok(o) if o.status.success() => parse_agents(&String::from_utf8_lossy(&o.stdout)).into_iter()
+            .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect(),
+        _ => vec![],
     }
 }
 
-pub struct ClaudeCourier { pub bin: PathBuf }
+/// Every side's chats in order, each session once.
+pub fn merge_chats(lists: Vec<Vec<LocalChat>>) -> Vec<LocalChat> {
+    let mut seen = std::collections::HashSet::new();
+    lists.into_iter().flatten().filter(|c| seen.insert(c.session_id.clone())).collect()
+}
+
+/// The `claude` whose side has a chat called `chat`.
+pub fn host_of<'a>(hosts: &'a [(PathBuf, Vec<LocalChat>)], chat: &str) -> Option<&'a PathBuf> {
+    hosts.iter().find(|(_, chats)| chats.iter().any(|c| c.name == chat)).map(|(b, _)| b)
+}
+
+/// Under WSL, the Windows `claude.exe` (`<users>/<name>/.local/bin/claude.exe`): Windows chats are
+/// invisible to the Linux `claude` (Alice, 23/11: the "[TVOS] TV" chat never showed up to accept).
+pub fn windows_claude(users: &std::path::Path) -> Option<PathBuf> {
+    std::fs::read_dir(users).ok()?.flatten().map(|d| d.path().join(".local/bin/claude.exe")).find(|p| p.is_file())
+}
+
+/// Every `claude` this PC has (WSL: the Linux one and the Windows one).
+pub struct ClaudeAgents { pub bins: Vec<PathBuf> }
+impl Agents for ClaudeAgents {
+    fn list(&self) -> Vec<LocalChat> { merge_chats(self.bins.iter().map(chats_of).collect()) }
+}
+
+pub struct ClaudeCourier { pub bins: Vec<PathBuf> }
 impl Courier for ClaudeCourier {
     fn deliver(&self, sender: &str, chat: &str, text: &str) -> Result<(), String> {
-        use std::io::{Read, Write};
-        let nonce = format!("{:016x}", rand::random::<u64>());
-        let mut child = Command::new(&self.bin)
-            .args(["-p", "-n", sender, "--model", "haiku", "--setting-sources", "", "--strict-mcp-config",
-                   "--system-prompt", &system_prompt(chat, &nonce), "--output-format", "stream-json", "--verbose",
-                   // `=` form: the flag is variadic and would swallow what follows
-                   "--allowedTools=SendMessage,ToolSearch"])
-            .current_dir(home()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-            .spawn().map_err(|e| format!("spawn: {e}"))?;
-        // the prompt goes through stdin: no argv length limit
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let prompt = delivery_prompt(text, &nonce);
-        std::thread::spawn(move || { let _ = stdin.write_all(prompt.as_bytes()); });
-        // drain both pipes while waiting, so a chatty claude never blocks on a full pipe
-        let (mut out, mut err) = (child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
-        let out_t = std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s });
-        let err_t = std::thread::spawn(move || { let mut s = String::new(); let _ = err.read_to_string(&mut s); s });
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) if start.elapsed() > DELIVERY_TIMEOUT => { let _ = child.kill(); let _ = child.wait(); return Err("timeout".into()); }
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                Err(e) => return Err(format!("wait: {e}")),
-            }
-        };
-        let (stdout, stderr) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
-        if !status.success() { return Err(format!("exit {status}: {}", stderr.chars().take(200).collect::<String>())); }
-        check_stream(&stdout, chat, text)
+        // the side that has the chat delivers it; with one side (or none listing it) the first one tries
+        let hosts: Vec<(PathBuf, Vec<LocalChat>)> = if self.bins.len() > 1 { self.bins.iter().map(|b| (b.clone(), chats_of(b))).collect() } else { vec![] };
+        let bin = host_of(&hosts, chat).or(self.bins.first()).ok_or("no claude")?;
+        deliver_with(bin, sender, chat, text)
     }
+}
+
+fn deliver_with(bin: &PathBuf, sender: &str, chat: &str, text: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let nonce = format!("{:016x}", rand::random::<u64>());
+    let mut child = Command::new(bin)
+        .args(["-p", "-n", sender, "--model", "haiku", "--setting-sources", "", "--strict-mcp-config",
+               "--system-prompt", &system_prompt(chat, &nonce), "--output-format", "stream-json", "--verbose",
+               // `=` form: the flag is variadic and would swallow what follows
+               "--allowedTools=SendMessage,ToolSearch"])
+        .current_dir(home()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("spawn: {e}"))?;
+    // the prompt goes through stdin: no argv length limit
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let prompt = delivery_prompt(text, &nonce);
+    std::thread::spawn(move || { let _ = stdin.write_all(prompt.as_bytes()); });
+    // drain both pipes while waiting, so a chatty claude never blocks on a full pipe
+    let (mut out, mut err) = (child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
+    let out_t = std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s });
+    let err_t = std::thread::spawn(move || { let mut s = String::new(); let _ = err.read_to_string(&mut s); s });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if start.elapsed() > DELIVERY_TIMEOUT => { let _ = child.kill(); let _ = child.wait(); return Err("timeout".into()); }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("wait: {e}")),
+        }
+    };
+    let (stdout, stderr) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
+    if !status.success() { return Err(format!("exit {status}: {}", stderr.chars().take(200).collect::<String>())); }
+    check_stream(&stdout, chat, text)
 }
 
 #[cfg(test)]
 mod tests {
+    fn chat(name: &str, id: &str) -> LocalChat { LocalChat { name: name.into(), session_id: id.into(), busy: false, app: false } }
+
+    #[test]
+    fn both_sides_are_listed_once() {
+        // WSL and Windows each list their own chats; the same session never shows twice
+        let wsl = vec![chat("[OPS] Handy", "a")];
+        let win = vec![chat("[TVOS] TV", "b"), chat("[OPS] Handy", "a")];
+        let all = merge_chats(vec![wsl, win]);
+        assert_eq!(all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["[OPS] Handy", "[TVOS] TV"]);
+    }
+
+    #[test]
+    fn a_chat_is_delivered_by_the_side_that_has_it() {
+        let hosts = vec![(PathBuf::from("claude"), vec![chat("[OPS] Handy", "a")]), (PathBuf::from("/mnt/c/claude.exe"), vec![chat("[TVOS] TV", "b")])];
+        assert_eq!(host_of(&hosts, "[TVOS] TV"), Some(&PathBuf::from("/mnt/c/claude.exe")));
+        assert_eq!(host_of(&hosts, "[OPS] Handy"), Some(&PathBuf::from("claude")));
+        assert_eq!(host_of(&hosts, "fechado"), None);
+    }
+
+    #[test]
+    fn under_wsl_the_windows_claude_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("Alice/.local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(root.path().join("Public")).unwrap();
+        std::fs::write(bin.join("claude.exe"), b"MZ").unwrap();
+        assert_eq!(windows_claude(root.path()), Some(bin.join("claude.exe")));
+        assert_eq!(windows_claude(&root.path().join("nada")), None);
+    }
+
     use super::*;
 
     #[test]
