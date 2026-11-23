@@ -17,7 +17,7 @@ async fn main() -> anyhow::Result<()> {
     daemon::runtime::log_delivery(&store, "-", &format!("handoffd iniciou: claude = {bin}, relay = {}", store.config().relay));
     // under WSL the Windows chats are reached through the Windows claude.exe too
     let mut bins: Vec<std::path::PathBuf> = vec![bin.clone().into()];
-    if std::env::var_os("WSL_DISTRO_NAME").is_some() { bins.extend(daemon::courier::windows_claude(std::path::Path::new("/mnt/c/Users"))) }
+    if std::env::var_os("WSL_DISTRO_NAME").is_some() { bins.extend(daemon::courier::windows_profile().and_then(|p| daemon::courier::windows_claude(&p))) }
     daemon::runtime::log_delivery(&store, "-", &format!("chats vistos por: {bins:?}"));
     let ports = Ports { agents: Arc::new(ClaudeAgents { bins: bins.clone() }), courier: Arc::new(ClaudeCourier { bins }) };
     run(store, ports, listener).await

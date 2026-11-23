@@ -104,10 +104,21 @@ pub fn host_of<'a>(hosts: &'a [(PathBuf, Vec<LocalChat>)], chat: &str) -> Option
     hosts.iter().find(|(_, chats)| chats.iter().any(|c| c.name == chat)).map(|(b, _)| b)
 }
 
-/// Under WSL, the Windows `claude.exe` (`<users>/<name>/.local/bin/claude.exe`): Windows chats are
-/// invisible to the Linux `claude` (Alice, 23/11: the "[TVOS] TV" chat never showed up to accept).
-pub fn windows_claude(users: &std::path::Path) -> Option<PathBuf> {
-    std::fs::read_dir(users).ok()?.flatten().map(|d| d.path().join(".local/bin/claude.exe")).find(|p| p.is_file())
+/// Under WSL, the current Windows user's `claude.exe` (`<profile>/.local/bin/claude.exe`): Windows
+/// chats are invisible to the Linux `claude` (Alice, 23/11: "[TVOS] TV" never showed up to accept).
+/// Only this profile: another account's folder could plant a program here.
+pub fn windows_claude(profile: &std::path::Path) -> Option<PathBuf> {
+    Some(profile.join(".local/bin/claude.exe")).filter(|p| p.is_file())
+}
+
+/// The current Windows user's profile as a WSL path (`/mnt/c/Users/<name>`), asked of Windows itself.
+// absolute path: a login shell started by wsl.exe may lack the Windows folders in PATH
+pub fn windows_profile() -> Option<PathBuf> {
+    let out = Command::new("/mnt/c/Windows/System32/cmd.exe").args(["/c", "echo", "%USERPROFILE%"]).stdin(Stdio::null()).stderr(Stdio::null()).current_dir("/mnt/c").output().ok()?;
+    let win = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !win.contains(':') { return None }
+    let out = Command::new("wslpath").args(["-u", &win]).output().ok()?;
+    Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())).filter(|p| p.is_dir())
 }
 
 /// Every `claude` this PC has (WSL: the Linux one and the Windows one).
@@ -180,14 +191,17 @@ mod tests {
     }
 
     #[test]
-    fn under_wsl_the_windows_claude_is_found() {
+    fn under_wsl_only_this_users_windows_claude_is_used() {
         let root = tempfile::tempdir().unwrap();
-        let bin = root.path().join("Alice/.local/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(root.path().join("Public")).unwrap();
-        std::fs::write(bin.join("claude.exe"), b"MZ").unwrap();
-        assert_eq!(windows_claude(root.path()), Some(bin.join("claude.exe")));
-        assert_eq!(windows_claude(&root.path().join("nada")), None);
+        // another account's claude.exe must never run: only the current profile counts
+        let other = root.path().join("Outro/.local/bin");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("claude.exe"), b"MZ").unwrap();
+        let me = root.path().join("Alice");
+        assert_eq!(windows_claude(&me), None);
+        std::fs::create_dir_all(me.join(".local/bin")).unwrap();
+        std::fs::write(me.join(".local/bin/claude.exe"), b"MZ").unwrap();
+        assert_eq!(windows_claude(&me), Some(me.join(".local/bin/claude.exe")));
     }
 
     use super::*;
