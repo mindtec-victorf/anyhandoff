@@ -1,0 +1,238 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>AnyHandoff demo</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--spring:cubic-bezier(.32,1.4,.5,1);--blue:#0A84FF;--font:Inter,"Segoe UI",system-ui,sans-serif;--mono:"JetBrains Mono","DejaVu Sans Mono",Consolas,monospace}
+body{width:1000px;height:560px;overflow:hidden;background:#07090f;font-family:var(--font);color:#f5f5f7}
+.who{position:absolute;top:10px;font-size:13px;font-weight:600;color:#aeb6c4;display:flex;align-items:center;gap:8px}
+.who i{width:9px;height:9px;border-radius:50%}
+.pc{position:absolute;top:34px;width:482px;height:514px;border-radius:12px;overflow:hidden;border:1px solid #1d2433}
+.pc.a{left:12px;background:radial-gradient(90% 70% at 15% 5%,#1d2b52 0%,transparent 62%),radial-gradient(70% 60% at 100% 100%,#0e2a3c 0%,transparent 65%),#0a0d16}
+.pc.b{left:506px;background:radial-gradient(90% 70% at 85% 5%,#2a1f4a 0%,transparent 62%),radial-gradient(70% 60% at 0% 100%,#0e2a3c 0%,transparent 65%),#0a0d16}
+.term{position:absolute;left:12px;top:12px;width:458px;height:446px;border-radius:10px;background:#0d1117;border:1px solid #262d38;box-shadow:0 16px 40px #0008;overflow:hidden}
+.bar{height:28px;display:flex;align-items:center;gap:7px;padding:0 12px;background:#161b22;border-bottom:1px solid #262d38;color:#8b949e;font-size:12px}
+.bar .d{width:10px;height:10px;border-radius:50%}
+.log{padding:12px 14px;font:12px/18px var(--mono);color:#c9d1d9}
+.ln{white-space:pre-wrap;opacity:0;transform:translateY(5px);transition:opacity .3s,transform .4s}
+.ln.on{opacity:1;transform:none}
+.gap{height:9px}
+.you{color:#e6edf3;background:#1b2230;border-radius:6px;padding:4px 8px;margin:0 -4px}
+.dim{color:#6e7681}.tool{color:#d2a8ff}.ok{color:#7ee787}.ai{color:#e6edf3}
+.in{border-left:3px solid #f0883e;background:#1d1a16;border-radius:0 6px 6px 0;padding:6px 9px;margin:0 -2px}
+.in b{color:#f0883e;font-weight:600}
+.task{position:absolute;left:0;right:0;bottom:0;height:34px;background:rgba(28,28,30,.92);border-top:1px solid rgba(255,255,255,.07)}
+.dot{position:absolute;left:340px;bottom:10px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:radial-gradient(circle,#9a9a9a,#555 60%,transparent 95%)}
+.dot.live{background:radial-gradient(circle,#64D2FF,#0A84FF 55%,#0A84FF55 80%,transparent 100%);animation:breathe 1.6s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(.78);opacity:.6}}
+.clock{position:absolute;right:12px;top:4px;text-align:right;font-size:11px;line-height:13px;color:#ddd}
+.isl{position:absolute;left:340px;bottom:40px;width:56px;height:28px;border-radius:14px;background:#000;transform:translateX(-50%) scale(0);transform-origin:50% 120%;z-index:3;overflow:hidden;
+  transition:width .55s var(--spring),height .55s var(--spring),border-radius .55s var(--spring),transform .55s var(--spring);box-shadow:0 18px 50px #000a}
+.isl.on{transform:translateX(-50%) scale(1)}
+.isl.msg{width:250px;height:212px;border-radius:34px}
+.isl.msg.hover{height:262px}
+.isl.call{width:250px;height:212px;border-radius:34px}
+.isl.pick{width:270px;height:212px;border-radius:28px}
+.isl.pill{width:250px;height:40px;border-radius:20px}
+.p{position:absolute;left:0;top:0;width:100%;opacity:0;filter:blur(4px);transition:opacity .22s,filter .3s}
+.msg .p-msg,.call .p-call,.pick .p-pick,.pill .p-pill{opacity:1;filter:none;transition-delay:.16s}
+.p-msg,.p-call{padding:16px 18px 0;display:flex;flex-direction:column;align-items:center;text-align:center;width:250px}
+.p-msg{height:262px}
+.orb{width:96px;height:96px;-webkit-mask-image:radial-gradient(circle,#000 55%,transparent 70%);mask-image:radial-gradient(circle,#000 55%,transparent 70%)}
+.thr{width:214px;height:96px}
+.tt{margin-top:8px;font-size:15px;font-weight:600;letter-spacing:-.02em;line-height:19px}
+.sum{margin-top:5px;font-size:12.5px;line-height:17px;color:rgba(235,235,245,.62)}
+.meta{margin-top:9px;font-size:11px;color:rgba(235,235,245,.36)}
+.st{margin-top:10px;font-size:12px;color:rgba(235,235,245,.8);display:flex;align-items:center;gap:7px;font-variant-numeric:tabular-nums}
+.st i{width:7px;height:7px;border-radius:50%;background:#30D158}
+.pie{width:12px;height:12px;border-radius:50%;--left:1;background:conic-gradient(#fff calc(var(--left)*1turn),#ffffff33 0)}
+.btn{position:absolute;left:18px;right:18px;bottom:14px;height:36px;border-radius:18px;background:var(--blue);color:#fff;font:600 14px var(--font);display:flex;align-items:center;justify-content:center;gap:8px;
+  opacity:0;transform:translateY(8px) scale(.96);transition:opacity .2s,transform .45s var(--spring),background .15s}
+.hover .btn{opacity:1;transform:none}
+.btn.press{transform:scale(.94);background:#0a6fd6}
+.p-pick{padding:12px 10px}
+.srch{display:flex;align-items:center;gap:8px;padding:2px 8px 10px;border-bottom:1px solid rgba(255,255,255,.1);font-size:13.5px;color:rgba(235,235,245,.45)}
+.row{margin-top:6px;padding:7px 10px;border-radius:12px;transition:background .2s}
+.row b{display:block;font-size:13.5px;font-weight:500}.row small{font-size:11px;color:rgba(235,235,245,.4)}
+.row.sel{background:#ffffff1f}
+.p-pill{height:40px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:13px}
+.p-pill svg{flex:none}
+.cur{position:absolute;left:0;top:0;width:20px;height:20px;z-index:9;opacity:0;transition:opacity .3s,transform 1s cubic-bezier(.45,0,.2,1)}
+.cur.on{opacity:1}
+</style></head><body>
+<div class="who" style="left:16px"><i style="background:#0A84FF"></i>Alice · writing the docs</div>
+<div class="who" style="left:510px"><i style="background:#BF5AF2"></i>Bob · owns the billing API</div>
+
+<div class="pc a">
+  <div class="term"><div class="bar"><span class="d" style="background:#ff5f57"></span><span class="d" style="background:#febc2e"></span><span class="d" style="background:#28c840"></span><span style="margin-left:6px">claude · docs-site</span></div><div class="log" id="logA"></div></div>
+  <div class="task"><div class="clock">10:42</div></div><div class="dot" id="dotA"></div>
+  <div class="isl" id="islA">
+    <div class="p p-call"><canvas class="thr" id="thr" width="428" height="192"></canvas><div class="tt" id="aT">Calling Bob…</div><div class="sum" id="aS">bob@example.com</div><div class="st" id="aSt"></div></div>
+  </div>
+</div>
+
+<div class="pc b">
+  <div class="term"><div class="bar"><span class="d" style="background:#ff5f57"></span><span class="d" style="background:#febc2e"></span><span class="d" style="background:#28c840"></span><span style="margin-left:6px">claude · billing-api</span></div><div class="log" id="logB"></div></div>
+  <div class="task"><div class="clock">10:42</div></div><div class="dot" id="dotB"></div>
+  <div class="isl" id="islB">
+    <div class="p p-msg"><canvas class="orb" id="orb" width="192" height="192"></canvas><div class="tt">Alice wants to connect</div><div class="sum">How does the billing API report errors?</div><div class="meta">docs-site · 10:42</div>
+      <div class="btn" id="acc"><span class="pie" id="pie"></span>Accept</div></div>
+    <div class="p p-pick"><div class="srch"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#8e8e93" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Which chat receives it?</div>
+      <div class="row" id="r1"><b>billing-api</b><small>~/code/billing · now</small></div>
+      <div class="row"><b>mobile-app</b><small>~/code/mobile · 2 min</small></div>
+      <div class="row"><b>infra</b><small>~/code/infra · 1 h</small></div></div>
+    <div class="p p-pill"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#30D158" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>Delivered to billing-api</div>
+  </div>
+  <svg class="cur" id="cur" viewBox="0 0 24 24"><path d="M4 2.5v17.2l4.6-4.4 3 6.6 2.9-1.3-3-6.5h6.4z" fill="#fff" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/></svg>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+/** @param {string} id @param {string} html @param {string} [cls] @returns {void} */
+function line(id, html, cls) {
+  const d = document.createElement('div');
+  d.className = 'ln ' + (cls || '');
+  d.innerHTML = html;
+  $(id).appendChild(d);
+  requestAnimationFrame(() => requestAnimationFrame(() => d.classList.add('on')));
+}
+
+/** @param {string} id @returns {void} */
+function gap(id) { const d = document.createElement('div'); d.className = 'gap'; $(id).appendChild(d); }
+
+/** @param {string} id @param {string} text @param {number} ms @returns {void} */
+function type(id, text, ms) {
+  const d = document.createElement('div');
+  d.className = 'ln on you';
+  $(id).appendChild(d);
+  [...text].forEach((ch, i) => setTimeout(() => { d.textContent = '> ' + text.slice(0, i + 1); }, (i * ms) / text.length));
+}
+
+/** @param {number} x @param {number} y @returns {void} */
+function cursor(x, y) { $('cur').style.transform = `translate(${x}px,${y}px)`; }
+
+const PAL = ['#0A84FF', '#3FA9FF', '#64D2FF', '#5E5CE6', '#9BE3FF'];
+const SPR = {};
+for (const c of PAL) {
+  const s = document.createElement('canvas'); s.width = s.height = 16;
+  const x = s.getContext('2d'), g = x.createRadialGradient(8, 8, 0, 8, 8, 8);
+  g.addColorStop(0, c); g.addColorStop(0.45, c); g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 16, 16); SPR[c] = s;
+}
+const P = [];
+for (let i = 0, N = 520; i < N; i++) {
+  const y = 1 - (2 * (i + 0.5)) / N, rr = Math.sqrt(1 - y * y), th = i * 2.39996;
+  const shell = Math.random() < 0.82 ? 0.86 + Math.random() * 0.14 : Math.cbrt(Math.random()) * 0.85, f = 1.3 + Math.random() * 1.7;
+  P.push({ x: Math.cos(th) * rr * shell, y: y * shell, z: Math.sin(th) * rr * shell, sx: Math.cos(th) * rr * f, sy: y * f, sz: Math.sin(th) * rr * f, c: PAL[i % PAL.length], ph: Math.random() * 6.28 });
+}
+
+/** @returns {void} */
+function orbStart() {
+  const ctx = $('orb').getContext('2d'), W = 192, R = 70, t0 = performance.now();
+  let k = 0, last = t0;
+  const draw = (now) => {
+    const t = (now - t0) / 1000, dt = Math.min((now - last) / 1000, 0.05); last = now; k += (1 - k) * Math.min(1, dt * 2.4);
+    const ry = t * (0.35 + 0.5 * (1 - k)), rx = 0.38, cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx);
+    ctx.globalCompositeOperation = 'source-over'; ctx.clearRect(0, 0, W, W); ctx.globalAlpha = 0.22 * k;
+    const g = ctx.createRadialGradient(W / 2, W / 2, 0, W / 2, W / 2, R * 1.15); g.addColorStop(0, '#0A84FF'); g.addColorStop(1, 'rgba(10,132,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, W); ctx.globalCompositeOperation = 'lighter';
+    for (const p of P) {
+      const w = 1 + 0.045 * Math.sin(t * 1.6 + p.ph);
+      const x = p.sx + (p.x * w - p.sx) * k, y = p.sy + (p.y * w - p.sy) * k, z = p.sz + (p.z * w - p.sz) * k;
+      const X = x * cy + z * sy; let Z = -x * sy + z * cy; const Y = y * cx - Z * sx; Z = y * sx + Z * cx;
+      const f = 2.6 / (2.6 + Math.max(Z, -2.2)), d = Math.max(0, (1 - Z) / 2);
+      ctx.globalAlpha = Math.min(1, (0.18 + 0.82 * d) * (0.3 + 0.7 * k) * 1.2) * (0.75 + 0.25 * Math.sin(t * 3 + p.ph));
+      const sz = Math.max(0.8, (1.4 + 2.6 * d) * f);
+      ctx.drawImage(SPR[p.c], W / 2 + X * R * f - sz / 2, W / 2 + Y * R * f - sz / 2, sz, sz);
+    }
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+}
+
+const G = { reach: 0.55, amp: 16, speed: 1, green: 0, search: 1 }, V = { reach: 0, amp: 16, speed: 1, green: 0 };
+
+/** @returns {void} */
+function thrStart() {
+  const tc = $('thr').getContext('2d'), W = 428, H = 192, x0 = 40, x1 = W - 40, cy = H / 2, S = 7;
+  let last = performance.now(), ph = 0;
+  /** @param {number} x @param {number} y @param {number} h @param {number} a @returns {void} */
+  const glow = (x, y, h, a) => {
+    const g = tc.createRadialGradient(x, y, 0, x, y, 24);
+    g.addColorStop(0, `hsla(${h},100%,62%,${a})`); g.addColorStop(0.35, `hsla(${h},100%,52%,${a * 0.55})`); g.addColorStop(1, `hsla(${h},100%,45%,0)`);
+    tc.fillStyle = g; tc.fillRect(x - 24, y - 24, 48, 48);
+  };
+  const draw = (now) => {
+    const dt = Math.min((now - last) / 1000, 0.05); last = now;
+    for (const k of ['reach', 'amp', 'speed', 'green']) V[k] += (G[k] - V[k]) * Math.min(1, dt * 2.2);
+    ph += dt * V.speed;
+    const reach = Math.max(0, Math.min(1, V.reach + (G.search ? 0.05 * Math.sin(ph * 1.5) : 0))), m = Math.pow(reach, 5);
+    const h = 211 + (145 - 211) * V.green, L = 64 + 6 * V.green;
+    tc.globalCompositeOperation = 'source-over'; tc.clearRect(0, 0, W, H); tc.globalCompositeOperation = 'lighter';
+    glow(x0, cy, h, 1); glow(x1, cy, 280 + (145 - 280) * V.green, Math.max(0.12, m));
+    for (let s = 0; s < S; s++) {
+      const rs = reach * (1 - (1 - m) * 0.34 * (0.5 + 0.5 * Math.sin(ph * (0.8 + s * 0.21) + s * 2.3))), ms = Math.pow(rs, 5), xe = x0 + (x1 - x0) * rs;
+      tc.beginPath();
+      for (let j = 0; j <= 56; j++) {
+        const u = j / 56, x = x0 + (xe - x0) * u, env = (1 - ms) * Math.sin((Math.PI * u) / 2) + ms * Math.sin(Math.PI * u);
+        const y = cy + V.amp * env * Math.sin(u * Math.PI * 3 - ph * 2.2 + (s * Math.PI * 2) / S) * (0.7 + 0.3 * Math.sin(ph * 0.6 + s * 1.7));
+        j ? tc.lineTo(x, y) : tc.moveTo(x, y);
+      }
+      const gr = tc.createLinearGradient(x0, 0, Math.max(xe, x0 + 1), 0), f0 = 1 - 0.45 * (1 - ms);
+      gr.addColorStop(0, `hsla(${h},100%,${L}%,.5)`); gr.addColorStop(f0, `hsla(${h},100%,${L}%,.5)`); gr.addColorStop(1, `hsla(${h},100%,${L}%,${0.5 * ms})`);
+      tc.strokeStyle = gr; tc.lineWidth = 2; tc.lineCap = 'round'; tc.stroke();
+    }
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+}
+
+/** @param {number} secs @returns {void} */
+function countdown(secs) {
+  const t0 = performance.now();
+  const tick = () => {
+    const left = Math.max(0, secs - (performance.now() - t0) / 1000);
+    if (!$('aSt').dataset.done) $('aSt').innerHTML = `<span class="pie" style="--left:${left / 30}"></span>${Math.ceil(left)}s to accept`;
+    $('pie').style.setProperty('--left', left / 30);
+    if (left > 0) requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+const steps = [
+  [300, () => type('logB', 'make the retry logic in the client simpler', 900)],
+  [1300, () => { line('logB', '<span class="ai">●</span> Done. 3 files changed, tests pass.'); }],
+  [400, () => type('logA', "ask Bob's chat how the billing API reports errors", 1300)],
+  [1900, () => { gap('logA'); line('logA', '<span class="tool">● handoff_pair</span><span class="dim">(to_email: "bob@example.com",\n    summary: "How does the billing API report errors?")</span>'); }],
+  [2350, () => { line('logA', '<span class="dim">  └─ Asked. Bob accepts on his screen.</span>'); $('dotA').className = 'dot live'; $('islA').className = 'isl on call'; thrStart(); }],
+  [2900, () => { $('dotB').className = 'dot live'; $('islB').className = 'isl on msg'; orbStart(); }],
+  [3300, () => { $('aT').textContent = 'Bob is looking'; countdown(30); G.reach = 0.8; G.amp = 12; }],
+  [3700, () => { $('cur').classList.add('on'); cursor(150, 120); }],
+  [3800, () => cursor(330, 330)],
+  [4600, () => { $('islB').classList.add('hover'); cursor(338, 440); }],
+  [5650, () => $('acc').classList.add('press')],
+  [5850, () => { $('islB').className = 'isl on pick'; cursor(250, 300); }],
+  [6400, () => { cursor(280, 352); }],
+  [6900, () => $('r1').classList.add('sel')],
+  [7250, () => {
+    $('islB').className = 'isl on pill';
+    Object.assign(G, { reach: 1, amp: 6, speed: 4.5, green: 1, search: 0 });
+    $('aSt').dataset.done = 1;
+    $('aT').textContent = 'Paired with Bob'; $('aS').textContent = 'docs-site ↔ billing-api';
+    $('aSt').innerHTML = '<i></i>End-to-end encrypted';
+  }],
+  [7500, () => { cursor(160, 200); }],
+  [8000, () => { $('cur').classList.remove('on'); gap('logB'); line('logB', '<b>alice@example.com: docs-site</b>\nHow does the billing API report errors?\nI am writing the API docs.', 'in'); }],
+  [8600, () => { $('islB').className = 'isl'; $('dotB').className = 'dot'; }],
+  [8900, () => { gap('logB'); line('logB', '<span class="tool">● Read</span><span class="dim">(src/errors.rs)</span>'); }],
+  [9300, () => { $('islA').className = 'isl'; $('dotA').className = 'dot'; gap('logA'); line('logA', "<span class=\"ai\">●</span> Paired with Bob's chat. Waiting for the answer."); }],
+  [9900, () => { line('logB', '<span class="tool">● handoff_say</span><span class="dim">("Errors are problem+json: type,\n    title, status, detail. See src/errors.rs.")</span>'); }],
+  [10400, () => line('logB', '<span class="dim">  └─ Sent to alice@example.com</span>')],
+  [11000, () => { gap('logA'); line('logA', '<b>bob@example.com: billing-api</b>\nErrors are problem+json: type, title, status,\ndetail. See src/errors.rs.', 'in'); }],
+  [12100, () => { gap('logA'); line('logA', '<span class="ai">●</span> Got it. Adding an <span class="ok">Errors</span> section to the docs.'); }],
+];
+
+/** @returns {void} */
+window.play = () => { for (const [ms, fn] of steps) setTimeout(fn, ms); };
+if (!location.search.includes('rec')) window.play();
+</script>
+</body></html>
