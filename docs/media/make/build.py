@@ -4,13 +4,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
 
 HERE = Path(__file__).parent
 OUT = HERE.parent / "hero.gif"
-W, H, LENGTH_MS, FPS = 1000, 560, 14500, 20
+W, H, LENGTH_MS, FPS = 1208, 648, 14500, 20
 
 
 async def record(tmp: Path) -> list[tuple[Path, float]]:
@@ -32,6 +33,8 @@ async def record(tmp: Path) -> list[tuple[Path, float]]:
 
         cdp.on("Page.screencastFrame", on_frame)
         await cdp.send("Page.startScreencast", {"format": "png", "maxWidth": W, "maxHeight": H})
+        await page.wait_for_timeout(300)
+        start = time.time()
         await page.evaluate("play()")
         await page.wait_for_timeout(LENGTH_MS)
         await cdp.send("Page.stopScreencast")
@@ -39,23 +42,23 @@ async def record(tmp: Path) -> list[tuple[Path, float]]:
         await page.screenshot(path=str(last))
         frames.append((last, frames[-1][1] + 0.5))
         await browser.close()
-    return frames
+    return [(f, t - start) for f, t in frames]
 
 
 def to_gif(frames: list[tuple[Path, float]], tmp: Path) -> None:
     """Turns timestamped frames into a looping GIF with one shared palette (ffmpeg palettegen + paletteuse)."""
     assert len(frames) > 50, f"only {len(frames)} frames captured"
-    t0, seq = frames[0][1], tmp / "seq"
+    seq = tmp / "seq"
     seq.mkdir()
     k = 0
     for i in range(LENGTH_MS * FPS // 1000):
-        while k + 1 < len(frames) and frames[k + 1][1] - t0 <= i / FPS:
+        while k + 1 < len(frames) and frames[k + 1][1] <= i / FPS:
             k += 1
         (seq / f"{i:05d}.png").symlink_to(frames[k][0])
     pal = tmp / "pal.png"
     vf = f"scale={W}:-1:flags=lanczos"
     src = ["-framerate", str(FPS), "-i", str(seq / "%05d.png")]
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *src, "-vf", f"{vf},palettegen=max_colors=128:stats_mode=diff", str(pal)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *src, "-vf", f"{vf},palettegen=max_colors=192:stats_mode=full", str(pal)], check=True)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *src, "-i", str(pal), "-lavfi",
                     f"{vf}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", "-loop", "0", str(OUT)], check=True)
 
