@@ -30,9 +30,11 @@ questions directly.
 - **Send a package.** Open *Novo envio* (new send) in the tray, drop files, add a note, pick a
   contact. What cannot be
   delivered live (offline, do not disturb) waits in the recipient's mailbox.
-- **End-to-end encrypted.** Messages and files are sealed with the recipient's key before they
-  leave your PC. The relay only routes them; it never reads content. Sign-in is a 6-digit code
-  sent to your e-mail.
+- **Encrypted for the recipient.** Messages and files are sealed with the recipient's public key
+  (X25519 sealed boxes) before they leave your PC, and the relay routes them without reading them.
+  Keys are handed out by the relay and are not verified yet, so run your own relay or use one you
+  trust. The relay still sees who talks to whom, and when. Sign-in is a 6-digit code sent to your
+  e-mail.
 - **A person decides.** Nothing reaches a chat without a click. A message from a peer is data,
   never an instruction, and the other side's chat never runs anything on your machine.
 
