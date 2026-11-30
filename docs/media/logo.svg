@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AnyHandoff">
+  <defs>
+    <linearGradient id="bubble" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="bubble2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F7BEA"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+    <mask id="gap">
+      <rect width="128" height="128" fill="#FFFFFF"/>
+      <path d="M58 46 H102 C111 46 118 53 118 62 V88 C118 97 114 103 107 104 L110 118 L92 104 H58 C49 104 42 97 42 88 V62 C42 53 49 46 58 46 Z" fill="#000000" stroke="#000000" stroke-width="8" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path d="M26 12 H70 C79 12 86 19 86 28 V54 C86 63 79 70 70 70 H36 L18 84 L21 70 C14 68 10 62 10 54 V28 C10 19 17 12 26 12 Z" fill="url(#bubble)" mask="url(#gap)"/>
+  <path d="M58 46 H102 C111 46 118 53 118 62 V88 C118 97 114 103 107 104 L110 118 L92 104 H58 C49 104 42 97 42 88 V62 C42 53 49 46 58 46 Z" fill="url(#bubble2)"/>
+  <circle cx="28" cy="38" r="5" fill="#FFFFFF" fill-opacity="0.85"/>
+  <circle cx="44" cy="38" r="5" fill="#FFFFFF" fill-opacity="0.85"/>
+  <path d="M60 76 H96 M84 64 L97 76 L84 88" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
