@@ -67,6 +67,7 @@ impl Hub {
             ClientMsg::Peer { conn, text } => self.peer(sid, &email, &conn, text),
             ClientMsg::Park { conn, pkg, summary, body } => self.park(now, sid, &email, &conn, pkg, summary, body),
             ClientMsg::End { conn } => self.end(sid, &email, &conn),
+            ClientMsg::Ping { conn } => self.ping(sid, &email, &conn),
         }
     }
 

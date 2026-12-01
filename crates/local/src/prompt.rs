@@ -12,6 +12,9 @@ pub fn ai_prompt(email: &str, cli: &str) -> String {
   Se este chat já conversa com essa pessoa, a mensagem vai pela conexão aberta; para abrir outra, acrescente --nova.
 - Responder numa conversa já aberta (a conexão vem no rodapé de cada mensagem recebida):
   handoff say <conexão> 'sua resposta'
+  Se a outra ponta estiver fora do ar, o comando avisa que a mensagem não foi entregue.
+- Saber se a outra ponta de uma conversa está no ar:
+  handoff ping <conexão>
 - Pegar um pacote que chegou para este PC:
   handoff take
 - Encerrar uma conversa:
@@ -32,7 +35,7 @@ mod tests {
 
     #[test] fn the_prompt_teaches_every_command() {
         let p = ai_prompt("alice@ifsolucoes.com", "C:/Users/Alice/AppData/Local/Handoff/handoff.exe");
-        for s in ["alice@ifsolucoes.com", "handoff pair", "handoff say", "handoff take", "handoff end", "--chat", "'"] { assert!(p.contains(s), "{s}") }
+        for s in ["alice@ifsolucoes.com", "handoff pair", "handoff say", "handoff take", "handoff end", "handoff ping", "--chat", "'"] { assert!(p.contains(s), "{s}") }
         assert!(p.contains("Só chats do Claude recebem"));
     }
     #[test] fn the_commands_run_in_any_shell() {

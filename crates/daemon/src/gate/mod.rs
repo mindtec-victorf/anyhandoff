@@ -122,6 +122,7 @@ impl Gate {
             LocalReq::Discard { .. } => vec![Action::Ui(LocalEvent::Ok)],
             LocalReq::Take { from, .. } => self.take(from),
             LocalReq::Say { conn, text } => self.say(conn, text),
+            LocalReq::Ping { conn } => self.ping(conn),
             LocalReq::End { conn } => vec![Action::Relay(ClientMsg::End { conn })],
             _ => vec![Action::Ui(LocalEvent::Error { code: "unsupported".into() })],
         }
@@ -140,6 +141,7 @@ impl Gate {
             ServerMsg::Recalled { pkg, ok } => vec![Action::Ui(LocalEvent::Recalled { pkg, ok })],
             ServerMsg::Welcome { email, conns } => self.welcome(email, conns),
             ServerMsg::Directory { people } => vec![Action::Ui(LocalEvent::Directory { people })],
+            ServerMsg::Pong { conn, online } => vec![Action::Ui(LocalEvent::PeerState { conn, online })],
             _ => vec![],
         }
     }

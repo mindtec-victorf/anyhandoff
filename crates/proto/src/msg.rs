@@ -69,6 +69,7 @@ pub enum ClientMsg {
     Peer { conn: ConnId, text: Sealed },
     Park { conn: ConnId, pkg: PkgId, summary: Sealed, body: Sealed },
     End { conn: ConnId },
+    Ping { conn: ConnId },
 }
 
 /// Relay → client.
@@ -88,6 +89,7 @@ pub enum ServerMsg {
     Recalled { pkg: PkgId, ok: bool },
     /// Colleagues online now: same corporate domain, visible, at most 20, by email.
     Directory { people: Vec<Person> },
+    Pong { conn: ConnId, online: bool },
     Error { code: String },
 }
 

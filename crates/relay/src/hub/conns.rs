@@ -10,12 +10,27 @@ impl Hub {
         self.store.conns_of(email).into_iter().find(|c| c.id == id)
     }
 
+    /// The live session of the member of `conn` other than `email`: `Err(not_member)` when `email` is not in `conn`,
+    /// `Ok(None)` when the other member is offline.
+    fn other_session(&self, sid: SessionId, email: &str, conn: &str) -> Result<Option<SessionId>, Out> {
+        let c = self.conn_of_member(email, conn).ok_or_else(|| err(sid, "not_member"))?;
+        Ok(self.session_of(if c.a == email { &c.b } else { &c.a }))
+    }
+
+    /// Passes `text` to the other member of `conn` when online and always answers the sender with
+    /// `Pong { online }`, so it knows whether the text went. Errors: `not_member`.
     pub(crate) fn peer(&self, sid: SessionId, email: &str, conn: &str, text: Sealed) -> Vec<Out> {
-        let Some(c) = self.conn_of_member(email, conn) else { return vec![err(sid, "not_member")] };
-        let other = if c.a == email { &c.b } else { &c.a };
-        match self.session_of(other) {
-            Some(to) => vec![Out::To(to, ServerMsg::Peer { conn: c.id, from: email.into(), text })],
-            None => vec![err(sid, "peer_offline")],
+        let to = match self.other_session(sid, email, conn) { Ok(to) => to, Err(e) => return vec![e] };
+        let mut out: Vec<Out> = to.map(|to| Out::To(to, ServerMsg::Peer { conn: conn.into(), from: email.into(), text })).into_iter().collect();
+        out.push(Out::To(sid, ServerMsg::Pong { conn: conn.into(), online: to.is_some() }));
+        out
+    }
+
+    /// Answers `Pong { online }`: whether the other member of `conn` has a live session. Errors: `not_member`.
+    pub(crate) fn ping(&self, sid: SessionId, email: &str, conn: &str) -> Vec<Out> {
+        match self.other_session(sid, email, conn) {
+            Ok(to) => vec![Out::To(sid, ServerMsg::Pong { conn: conn.into(), online: to.is_some() })],
+            Err(e) => vec![e],
         }
     }
 
@@ -56,16 +71,28 @@ mod tests {
     }
     fn peer(h: &mut Hub, sid: u64, text: &str) -> Vec<Out> { h.handle(10, SessionId(sid), ClientMsg::Peer { conn: "k1".into(), text: Sealed(text.into()) }) }
 
+    fn pong(sid: u64, online: bool) -> Out { Out::To(SessionId(sid), ServerMsg::Pong { conn: "k1".into(), online }) }
+
     #[test]
-    fn peer_text_reaches_the_other_member() {
+    fn peer_text_reaches_the_other_member_and_the_sender_learns_it() {
         let mut h = linked();
-        assert_eq!(peer(&mut h, 1, "q"), vec![Out::To(SessionId(2), ServerMsg::Peer { conn: "k1".into(), from: "v@m.com".into(), text: Sealed("q".into()) })]);
+        assert_eq!(peer(&mut h, 1, "q"), vec![Out::To(SessionId(2), ServerMsg::Peer { conn: "k1".into(), from: "v@m.com".into(), text: Sealed("q".into()) }), pong(1, true)]);
     }
 
     #[test]
-    fn peer_to_offline_member_is_an_error() {
+    fn peer_to_offline_member_tells_the_sender_it_did_not_go() {
         let mut h = linked(); h.disconnect(5, SessionId(2));
-        assert_eq!(peer(&mut h, 1, "q"), vec![Out::To(SessionId(1), ServerMsg::Error { code: "peer_offline".into() })]);
+        assert_eq!(peer(&mut h, 1, "q"), vec![pong(1, false)]);
+    }
+
+    #[test]
+    fn ping_tells_whether_the_other_member_is_online() {
+        let mut h = linked();
+        let ping = |h: &mut Hub, sid: u64| h.handle(10, SessionId(sid), ClientMsg::Ping { conn: "k1".into() });
+        assert_eq!(ping(&mut h, 1), vec![pong(1, true)]);
+        h.disconnect(5, SessionId(2));
+        assert_eq!(ping(&mut h, 1), vec![pong(1, false)]);
+        assert_eq!(ping(&mut h, 3), vec![Out::To(SessionId(3), ServerMsg::Error { code: "not_member".into() })]);
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub enum LocalReq {
     End { conn: String },
     Conns,
     Take { from: Option<String>, my_chat: String },
+    Ping { conn: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -81,9 +82,22 @@ pub enum LocalEvent {
     Reused { conn: String },
     /// Colleagues online now (the answer to `LocalReq::Directory`).
     Directory { people: Vec<proto::msg::Person> },
+    PeerState { conn: String, online: bool },
     Error { code: String },
 }
 
+/// Whether `ev` answers `req`; other events (state broadcasts, pairings) are skipped. Only `end` and `conns` answer with the state;
+/// `say` and `ping` are answered only by the relay's `PeerState` or an error.
+pub fn answers(req: &LocalReq, ev: &LocalEvent) -> bool {
+    let peer = matches!(req, LocalReq::Say { .. } | LocalReq::Ping { .. });
+    match ev {
+        LocalEvent::Error { .. } => true,
+        LocalEvent::PeerState { .. } => peer,
+        LocalEvent::Ok | LocalEvent::Taken { .. } | LocalEvent::Reused { .. } => !peer,
+        LocalEvent::State { .. } => matches!(req, LocalReq::End { .. } | LocalReq::Conns),
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {

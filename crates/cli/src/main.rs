@@ -14,7 +14,7 @@ mod doctor;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use local::{LocalChat, LocalEvent, LocalReq};
+use local::{LocalChat, LocalEvent, LocalReq, answers};
 use proto::msg::{FailReason, Kind, PairState};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_tungstenite::tungstenite::Message;
@@ -44,7 +44,7 @@ pub fn pairing_line(s: &PairState) -> String {
     }
 }
 
-const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | doctor | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>";
+const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | doctor | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>\n      handoff ping <conn>";
 
 /// The chat-side commands, as the daemon request they become.
 pub fn request(a: &[&str]) -> Result<LocalReq, String> {
@@ -70,16 +70,24 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
         }
         ["take", ..] => Ok(LocalReq::Take { from: flag("--from"), my_chat: String::new() }),
         ["end", conn] => Ok(LocalReq::End { conn: conn.to_string() }),
+        ["ping", conn] => Ok(LocalReq::Ping { conn: conn.to_string() }),
         _ => Err(USAGE.into()),
     }
 }
 
-/// Whether `ev` answers `req`; other events (state broadcasts, pairings) are skipped. Only `end` answers with the state.
-pub fn answers(req: &LocalReq, ev: &LocalEvent) -> bool {
+
+/// What a `say` or `ping` tells the chat, from the relay's `PeerState` or a daemon error: `Ok` with the text to print,
+/// `Err` when the text did not go, the other side is offline or the relay cannot be reached (`offline`).
+pub fn outcome(req: &LocalReq, ev: &LocalEvent) -> Result<String, String> {
+    let ping = matches!(req, LocalReq::Ping { .. });
     match ev {
-        LocalEvent::Ok | LocalEvent::Error { .. } | LocalEvent::Taken { .. } | LocalEvent::Reused { .. } => true,
-        LocalEvent::State { .. } => matches!(req, LocalReq::End { .. }),
-        _ => false,
+        LocalEvent::PeerState { conn, online: true } if ping => Ok(format!("A outra ponta da conexão {conn} está no ar.")),
+        LocalEvent::PeerState { conn, online: false } if ping => Err(format!("A outra ponta da conexão {conn} está fora do ar (PC desligado ou sem rede).")),
+        LocalEvent::PeerState { online: true, .. } => Ok("Enviado.".into()),
+        LocalEvent::PeerState { conn, online: false } => Err(format!("A outra ponta da conexão {conn} está fora do ar: a mensagem não foi entregue. Tente de novo mais tarde; handoff ping {conn} diz quando ela voltar.")),
+        LocalEvent::Error { code } if code == "offline" => Err("O relay está fora do ar ou este PC está sem rede: nada foi enviado.".into()),
+        LocalEvent::Error { code } => Err(format!("erro: {code}")),
+        other => Err(format!("resposta inesperada: {other:?}")),
     }
 }
 
@@ -99,7 +107,7 @@ async fn run(req: LocalReq) -> anyhow::Result<()> {
         LocalEvent::Reused { conn } => println!("Você já está conectado com essa pessoa: a mensagem foi pela conexão {conn}. Para abrir outra, acrescente --nova."),
         LocalEvent::Ok => println!("Enviado."),
         e @ LocalEvent::State { .. } => { println!("Encerrada."); print_state(&e) }
-        LocalEvent::Error { code } => anyhow::bail!("erro: {code}"),
+        e @ (LocalEvent::PeerState { .. } | LocalEvent::Error { .. }) => match outcome(&req, &e) { Ok(t) => println!("{t}"), Err(t) => anyhow::bail!(t) },
         LocalEvent::Taken { from, summary, message, paths, .. } => {
             println!("Pacote de {from}: {summary}\n\n{message}");
             if !paths.is_empty() { println!("\nArquivos:"); for p in paths { println!("- {p}"); } }
@@ -304,7 +312,27 @@ mod tests {
         let st = LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true };
         assert!(answers(&LocalReq::End { conn: "k1".into() }, &st));
         assert!(!answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &st));
-        assert!(answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &LocalEvent::Ok));
+        assert!(answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &LocalEvent::PeerState { conn: "k1".into(), online: true }));
+    }
+
+    #[test]
+    fn ping_is_a_chat_command() {
+        assert_eq!(req(&["ping", "k1"]), Ok(LocalReq::Ping { conn: "k1".into() }));
+        assert!(req(&["ping"]).is_err());
+    }
+
+    #[test]
+    fn a_say_is_sent_only_when_the_relay_says_the_other_side_is_there() {
+        let say = req(&["say", "k1", "oi"]).unwrap();
+        let (up, down) = (LocalEvent::PeerState { conn: "k1".into(), online: true }, LocalEvent::PeerState { conn: "k1".into(), online: false });
+        assert!(!answers(&say, &LocalEvent::Ok), "another request's Ok is not this say's answer");
+        assert_eq!(outcome(&say, &up), Ok("Enviado.".into()));
+        assert!(outcome(&say, &down).unwrap_err().contains("não foi entregue"));
+        assert!(outcome(&say, &LocalEvent::Error { code: "offline".into() }).unwrap_err().contains("relay"));
+        let ping = req(&["ping", "k1"]).unwrap();
+        assert!(answers(&ping, &down));
+        assert!(outcome(&ping, &up).unwrap().contains("no ar"));
+        assert!(outcome(&ping, &down).unwrap_err().contains("fora do ar"));
     }
 
     #[test]

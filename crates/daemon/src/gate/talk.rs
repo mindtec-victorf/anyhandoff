@@ -37,7 +37,16 @@ impl Gate {
         if c.a == me { (c.b.clone(), c.b_chat.clone()) } else { (c.a.clone(), c.a_chat.clone()) }
     }
 
-    /// Seals for the peer and sends; asks for the peer's key first when we don't have it.
+    /// Asks the relay whether the other side of `conn` is online; its `Pong` reaches the app as `PeerState`.
+    pub(crate) fn ping(&self, conn: String) -> Vec<Action> {
+        match self.link_of(&conn) {
+            Some(_) => vec![Action::Relay(ClientMsg::Ping { conn })],
+            None => vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })],
+        }
+    }
+
+    /// Seals for the peer and sends; asks for the peer's key first when we don't have it. The relay's `Pong`
+    /// tells the app whether the text went.
     pub(crate) fn say(&mut self, conn: String, text: String) -> Vec<Action> {
         let Some(link) = self.link_of(&conn) else { return vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })] };
         let (peer, _) = self.peer_of(&link.conn);
@@ -47,7 +56,7 @@ impl Gate {
             return if first { vec![Action::Relay(ClientMsg::PubkeyOf { email: peer })] } else { vec![] };
         };
         match seal(&k, text.as_bytes()) {
-            Ok(text) => vec![Action::Relay(ClientMsg::Peer { conn, text }), Action::Ui(LocalEvent::Ok)],
+            Ok(text) => vec![Action::Relay(ClientMsg::Peer { conn, text })],
             Err(_) => vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })],
         }
     }
@@ -166,7 +175,16 @@ mod tests {
         let (_d, mut g, peer) = linked();
         let out = g.on_local(LocalReq::Say { conn: "k1".into(), text: "Botão fixo?".into() });
         assert_eq!(peer_text(&out, &peer), "Botão fixo?");
+        assert!(!out.contains(&Action::Ui(LocalEvent::Ok)), "only the relay's Pong says whether it went: {out:?}");
         assert_eq!(g.on_local(LocalReq::Say { conn: "zz".into(), text: "x".into() }), vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })]);
+    }
+
+    #[test]
+    fn ping_asks_the_relay_and_the_pong_reaches_the_app() {
+        let (_d, mut g, _peer) = linked();
+        assert_eq!(g.on_local(LocalReq::Ping { conn: "k1".into() }), vec![Action::Relay(ClientMsg::Ping { conn: "k1".into() })]);
+        assert_eq!(g.on_local(LocalReq::Ping { conn: "zz".into() }), vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })]);
+        assert_eq!(g.on_relay(ServerMsg::Pong { conn: "k1".into(), online: false }), vec![Action::Ui(LocalEvent::PeerState { conn: "k1".into(), online: false })]);
     }
 
     #[test]
