@@ -8,6 +8,9 @@ use proto::seal::{Sealed, open, seal};
 use super::{Action, Gate};
 use crate::paths::sender_name;
 
+pub(crate) const PARKED: &str = "conexão ";
+const LIST_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl Gate {
     fn link_of(&self, conn: &str) -> Option<crate::store::ConnLink> { self.state.conns.iter().find(|l| l.conn.id == conn).cloned() }
 
@@ -50,10 +53,11 @@ impl Gate {
     }
 
     /// Asks the relay to file `text` from `conn` in this account's own mailbox: a loose package with
-    /// no files, summary and body sealed with this account's own key. Returns no action when sealing fails.
+    /// no files, summary `conexão <conn>: ` plus the first 80 characters of `text`, summary and body sealed
+    /// with this account's own key. Returns no action when sealing fails.
     fn park(&self, conn: String, text: &str) -> Vec<Action> {
         let mine = self.keys.public_b64();
-        let summary: String = text.chars().take(80).collect();
+        let summary = format!("{PARKED}{conn}: {}", text.chars().take(80).collect::<String>());
         let body = serde_json::to_vec(&PackageBody { message: text.into(), files: vec![] }).unwrap_or_default();
         match (seal(&mine, summary.as_bytes()), seal(&mine, &body)) {
             (Ok(summary), Ok(body)) => vec![Action::Relay(ClientMsg::Park { conn, pkg: uuid::Uuid::new_v4().to_string(), summary, body })],
@@ -64,9 +68,10 @@ impl Gate {
     pub(crate) fn peer_in(&mut self, conn: String, from: String, text: &Sealed) -> Vec<Action> {
         let Some(link) = self.link_of(&conn) else { return vec![] };
         let Some(text) = open(&self.keys, text).ok().and_then(|b| String::from_utf8(b).ok()) else { return vec![] };
-        let Some(my_chat) = self.chat_of(&conn) else {
-            let seen: Vec<String> = self.agents.list().into_iter().map(|c| format!("{} [{}]", c.name, c.session_id)).collect();
-            crate::runtime::log_delivery(&self.store, &link.my_chat, &format!("chat não encontrado (id {:?}); chats vistos: {}", link.my_chat_id, seen.join(" | ")));
+        let chats = self.agents.list().or_else(|| { std::thread::sleep(LIST_RETRY); self.agents.list() });
+        let Some(my_chat) = chats.as_deref().and_then(|c| self.chat_in(&conn, c)) else {
+            let seen = chats.map_or("a lista de chats falhou duas vezes".into(), |c| c.iter().map(|c| format!("{} [{}]", c.name, c.session_id)).collect::<Vec<_>>().join(" | "));
+            crate::runtime::log_delivery(&self.store, &link.my_chat, &format!("chat não encontrado (id {:?}); chats vistos: {seen}", link.my_chat_id));
             if text.starts_with(super::NOTICE) { return vec![]; }
             let me = self.email.clone().unwrap_or_default();
             let mut out = self.park(conn.clone(), &text);
@@ -78,10 +83,9 @@ impl Gate {
         vec![Action::Deliver { pkg: None, sender: sender_name(&from, &peer_chat), chat: my_chat, text }]
     }
 
-    /// The link's chat as it is called now: found by session id (it may have been renamed), else
-    /// by name; the link keeps the current name and id. `None` when the chat is closed.
-    pub(crate) fn chat_of(&mut self, conn: &str) -> Option<String> {
-        let chats = self.agents.list();
+    /// The link's chat as it is called now among `chats`: found by session id (it may have been renamed), else
+    /// by name; the link keeps the current name and id. `None` when the chat is not among them.
+    pub(crate) fn chat_in(&mut self, conn: &str, chats: &[local::LocalChat]) -> Option<String> {
         let l = self.state.conns.iter_mut().find(|l| l.conn.id == conn)?;
         let now = chats.iter().find(|c| !l.my_chat_id.is_empty() && c.session_id == l.my_chat_id).or_else(|| chats.iter().find(|c| c.name == l.my_chat))?;
         if (l.my_chat.as_str(), l.my_chat_id.as_str()) != (now.name.as_str(), now.session_id.as_str()) {
@@ -185,7 +189,7 @@ mod tests {
         assert!(!out.iter().any(|a| matches!(a, Action::Deliver { .. })));
         let parked = out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Park { conn, summary, body, .. }) => Some((conn.clone(), summary.clone(), body.clone())), _ => None }).expect("no Park");
         assert_eq!(parked.0, "k1");
-        assert_eq!(open(&g.keys, &parked.1).unwrap(), b"oi");
+        assert_eq!(open(&g.keys, &parked.1).unwrap(), "conexão k1: oi".as_bytes());
         let body: local::PackageBody = serde_json::from_slice(&open(&g.keys, &parked.2).unwrap()).unwrap();
         assert_eq!((body.message.as_str(), body.files.len()), ("oi", 0));
         let notice = peer_text(&out, &peer);
@@ -250,5 +254,28 @@ mod tests {
         assert!(out.iter().any(|a| matches!(a, Action::Deliver { chat, .. } if chat == "Docs FA (revisão)")), "{out:?}");
         // the link follows the new name, on screen and on disk
         assert_eq!(g.store.state().conns[0].my_chat, "Docs FA (revisão)");
+    }
+
+    #[test]
+    fn a_failed_listing_is_retried_before_parking() {
+        let agents = std::sync::Arc::new(crate::ports::fakes::FakeAgents::with(&["Docs FA"]));
+        let (_d, mut g) = crate::gate::testkit::gate_with(agents.clone());
+        g.link(Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas".into() }, "Docs FA".into());
+        agents.1.store(1, std::sync::atomic::Ordering::Relaxed);
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"oi").unwrap() });
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { chat, .. } if chat == "Docs FA")), "{out:?}");
+        assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Park { .. }))), "{out:?}");
+    }
+
+    #[test]
+    fn parked_reply_comes_back_with_the_say_footer() {
+        let (_d, mut g, _peer) = linked();
+        (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"oi").unwrap() });
+        let (pkg, summary, body) = out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Park { pkg, summary, body, .. }) => Some((pkg.clone(), summary.clone(), body.clone())), _ => None }).expect("no Park");
+        g.on_relay(ServerMsg::Incoming { pkg: pkg.clone(), from: "c@m.com".into(), from_chat: "Telas do FA".into(), kind: proto::msg::Kind::Loose, summary, body, from_mailbox: true });
+        let out = g.on_local(LocalReq::Accept { pkg, chat: "Docs FA".into() });
+        let [Action::Deliver { text, .. }] = &out[..] else { panic!("{out:?}") };
+        assert!(text.contains("handoff say k1") && !text.contains(" pair "), "{text}");
     }
 }

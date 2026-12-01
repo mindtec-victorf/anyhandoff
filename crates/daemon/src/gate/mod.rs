@@ -112,7 +112,7 @@ impl Gate {
             LocalReq::Conns => vec![Action::Ui(self.state_event())],
             LocalReq::OnScreen { pkg } => vec![Action::Relay(ClientMsg::Receipt { pkg, stage: Stage::OnScreen })],
             LocalReq::Busy { pkg } => vec![Action::Relay(ClientMsg::Busy { pkg })],
-            LocalReq::ListChats => vec![Action::Ui(LocalEvent::Chats { chats: self.agents.list() })],
+            LocalReq::ListChats => vec![Action::Ui(LocalEvent::Chats { chats: self.agents.list().unwrap_or_default() })],
             LocalReq::Accept { pkg, chat } => self.accept(pkg, chat),
             LocalReq::FetchMailbox => vec![Action::Relay(ClientMsg::FetchMailbox)],
             LocalReq::OpenMail { pkg } => vec![Action::Relay(ClientMsg::OpenMail { pkg })],

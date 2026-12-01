@@ -61,11 +61,11 @@ pub fn check_stream(stdout: &str, chat: &str, text: &str) -> Result<(), String> 
 struct Agent { kind: Option<String>, #[serde(rename = "sessionId")] session_id: Option<String>, name: Option<String>, status: Option<String> }
 
 /// Interactive, named sessions only: Handoff's own `claude -p` deliveries and background sessions never show up as targets.
-pub fn parse_agents(json: &str) -> Vec<LocalChat> {
-    serde_json::from_str::<Vec<Agent>>(json).unwrap_or_default().into_iter()
+pub fn parse_agents(json: &str) -> Option<Vec<LocalChat>> {
+    Some(serde_json::from_str::<Vec<Agent>>(json).ok()?.into_iter()
         .filter(|a| a.kind.as_deref() == Some("interactive"))
         .filter_map(|a| Some(LocalChat { name: a.name.filter(|n| !n.is_empty())?, session_id: a.session_id.unwrap_or_default(), busy: a.status.as_deref() == Some("busy"), app: false }))
-        .collect()
+        .collect())
 }
 
 fn home() -> PathBuf { crate::paths::home_dir() }
@@ -85,11 +85,11 @@ fn transcript_head(session_id: &str) -> Option<String> {
 }
 
 /// The chats one `claude` sees (WSL and Windows each see only their own).
-fn chats_of(bin: &PathBuf) -> Vec<LocalChat> {
+fn chats_of(bin: &PathBuf) -> Option<Vec<LocalChat>> {
     match Command::new(bin).args(["agents", "--json"]).stdin(Stdio::null()).output() {
-        Ok(o) if o.status.success() => parse_agents(&String::from_utf8_lossy(&o.stdout)).into_iter()
-            .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect(),
-        _ => vec![],
+        Ok(o) if o.status.success() => Some(parse_agents(&String::from_utf8_lossy(&o.stdout))?.into_iter()
+            .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect()),
+        _ => None,
     }
 }
 
@@ -128,7 +128,7 @@ pub fn bins(extra: &[PathBuf]) -> Vec<PathBuf> { std::iter::once(local::claude::
 pub struct ClaudeAgents { pub extra: Vec<PathBuf> }
 impl Agents for ClaudeAgents {
     /// The chats every one of `bins(extra)` sees, each session once.
-    fn list(&self) -> Vec<LocalChat> { merge_chats(bins(&self.extra).iter().map(chats_of).collect()) }
+    fn list(&self) -> Option<Vec<LocalChat>> { bins(&self.extra).iter().map(chats_of).collect::<Option<Vec<_>>>().map(merge_chats) }
 }
 
 pub struct ClaudeCourier { pub extra: Vec<PathBuf> }
@@ -136,7 +136,7 @@ impl Courier for ClaudeCourier {
     /// Delivers through the one of `bins(extra)` whose side has `chat`; with one side, or none listing it, through the first.
     fn deliver(&self, sender: &str, chat: &str, text: &str) -> Result<(), String> {
         let bins = bins(&self.extra);
-        let hosts: Vec<(PathBuf, Vec<LocalChat>)> = if bins.len() > 1 { bins.iter().map(|b| (b.clone(), chats_of(b))).collect() } else { vec![] };
+        let hosts: Vec<(PathBuf, Vec<LocalChat>)> = if bins.len() > 1 { bins.iter().map(|b| (b.clone(), chats_of(b).unwrap_or_default())).collect() } else { vec![] };
         let bin = host_of(&hosts, chat).or(bins.first()).ok_or("no claude")?;
         deliver_with(bin, sender, chat, text)
     }
@@ -219,7 +219,7 @@ mod tests {
           {"pid":3,"kind":"background","sessionId":"c","name":"v: X","status":"idle"},
           {"pid":4,"kind":"interactive","sessionId":"d","status":"idle"}
         ]"#;
-        let chats = parse_agents(json);
+        let chats = parse_agents(json).unwrap();
         assert_eq!(chats.len(), 2);
         assert_eq!((chats[1].name.as_str(), chats[1].session_id.as_str(), chats[1].busy), ("Telas do FA", "b", true));
     }

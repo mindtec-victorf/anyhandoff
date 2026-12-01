@@ -41,12 +41,20 @@ impl Gate {
 
     pub(crate) fn link(&mut self, conn: Conn, my_chat: String) {
         self.state.conns.retain(|l| l.conn.id != conn.id);
-        let my_chat_id = self.agents.list().into_iter().find(|c| c.name == my_chat).map(|c| c.session_id).unwrap_or_default();
+        let my_chat_id = self.agents.list().unwrap_or_default().into_iter().find(|c| c.name == my_chat).map(|c| c.session_id).unwrap_or_default();
         self.state.conns.push(ConnLink { conn, my_chat, my_chat_id });
         self.store.set_state(&self.state);
     }
 
-    /// The first message a chat gets for a package: what it is, the files, and how to answer.
+    /// The open connection a package parked from a closed chat belongs to, read from its `summary`
+    /// (`conexão <id>: …`); `None` for any other summary or once that connection has ended.
+    fn parked_conn(&self, summary: &str) -> Option<String> {
+        let id = summary.strip_prefix(super::talk::PARKED)?.split_once(": ")?.0;
+        self.state.conns.iter().any(|l| l.conn.id == id).then(|| id.to_string())
+    }
+
+    /// The first message a chat gets for a package: what it is, the files, and how to answer: through `conn`,
+    /// or the connection a parked message came from while it is open, else by asking for a new one.
     pub(crate) fn deliver_received(&mut self, pkg: &str, chat: &str, conn: Option<&Conn>) -> Vec<Action> {
         let Some(r) = self.received.get(pkg) else { return vec![] };
         let mut text = format!("Pacote de {} ({}): {}", r.from, r.from_chat, r.summary);
@@ -55,8 +63,8 @@ impl Gate {
             text.push_str("\n\nArquivos:");
             for p in &r.paths { text.push_str(&format!("\n- {}", p.display())); }
         }
-        match conn {
-            Some(c) => text.push_str(&super::reply_footer(&r.from, &c.id)),
+        match conn.map(|c| c.id.clone()).or_else(|| self.parked_conn(&r.summary)) {
+            Some(id) => text.push_str(&super::reply_footer(&r.from, &id)),
             None => text.push_str(&super::loose_footer(&r.from, chat)),
         }
         vec![Action::Deliver { pkg: Some(pkg.into()), sender: sender_name(&r.from, &r.from_chat), chat: chat.into(), text }]

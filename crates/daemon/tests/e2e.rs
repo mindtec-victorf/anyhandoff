@@ -22,7 +22,7 @@ impl relay::auth::Mailer for Capture {
 
 struct Chats(Mutex<Vec<String>>);
 impl Agents for Chats {
-    fn list(&self) -> Vec<LocalChat> { self.0.lock().unwrap().iter().map(|n| LocalChat { name: n.clone(), session_id: n.clone(), busy: false, app: false }).collect() }
+    fn list(&self) -> Option<Vec<LocalChat>> { Some(self.0.lock().unwrap().iter().map(|n| LocalChat { name: n.clone(), session_id: n.clone(), busy: false, app: false }).collect()) }
 }
 
 #[derive(Default)]
