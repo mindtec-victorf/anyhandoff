@@ -1,7 +1,8 @@
-//! Text between linked chats, and ending a connection. Live only: nothing here goes to the mailbox.
-use proto::msg::{Conn, ServerMsg};
+use proto::msg::{Conn, Kind, ServerMsg};
 use proto::seal::Sealed;
+use proto::timing::MAX_SEALED_BYTES;
 
+use super::send::Package;
 use super::{Hub, Out, SessionId, err};
 
 impl Hub {
@@ -18,6 +19,20 @@ impl Hub {
         }
     }
 
+    /// Files a message that reached a closed chat of `email` in `email`'s own mailbox, as a loose
+    /// package from the other member of `conn`, and answers with the updated mailbox headers.
+    /// Errors: `not_member`, `too_large`, `mailbox_full`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn park(&self, now: u64, sid: SessionId, email: &str, conn: &str, pkg: String, summary: Sealed, body: Sealed) -> Vec<Out> {
+        let Some(c) = self.conn_of_member(email, conn) else { return vec![err(sid, "not_member")] };
+        if summary.0.len() + body.0.len() > MAX_SEALED_BYTES { return vec![err(sid, "too_large")]; }
+        let (from, from_chat) = if c.a == email { (c.b, c.b_chat) } else { (c.a, c.a_chat) };
+        let p = Package { pkg, from, to: email.into(), kind: Kind::Loose, from_chat, summary, body };
+        if !self.mailbox_has_room(&p) { return vec![err(sid, "mailbox_full")]; }
+        self.store.push_mail(email, p.mail(now));
+        self.fetch_mailbox(sid, email)
+    }
+
     pub(crate) fn end(&self, sid: SessionId, email: &str, conn: &str) -> Vec<Out> {
         let Some(c) = self.conn_of_member(email, conn) else { return vec![err(sid, "not_member")] };
         self.store.drop_conn(&c.id);
@@ -27,7 +42,7 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
-    use proto::msg::{ClientMsg, Conn, ServerMsg};
+    use proto::msg::{ClientMsg, Conn, Kind, ServerMsg};
     use proto::seal::Sealed;
 
     use crate::hub::testkit::{hub, join, to_session};
@@ -51,6 +66,18 @@ mod tests {
     fn peer_to_offline_member_is_an_error() {
         let mut h = linked(); h.disconnect(5, SessionId(2));
         assert_eq!(peer(&mut h, 1, "q"), vec![Out::To(SessionId(1), ServerMsg::Error { code: "peer_offline".into() })]);
+    }
+
+    #[test]
+    fn parked_message_lands_in_my_own_mailbox_from_the_peer() {
+        let mut h = linked();
+        let park = |pkg: &str| ClientMsg::Park { conn: "k1".into(), pkg: pkg.into(), summary: Sealed("s".into()), body: Sealed("b".into()) };
+        let out = h.handle(10, SessionId(2), park("m1"));
+        let [ServerMsg::Mailbox { items }] = &to_session(&out, 2)[..] else { panic!("{out:?}") };
+        assert_eq!((items[0].pkg.as_str(), items[0].from.as_str(), items[0].from_chat.as_str(), items[0].kind), ("m1", "v@m.com", "Docs FA", Kind::Loose));
+        assert!(to_session(&out, 1).is_empty(), "the peer hears it from the daemon, not the relay");
+        assert_eq!(h.store.mailbox("c@m.com")[0].body, Sealed("b".into()));
+        assert_eq!(h.handle(10, SessionId(3), park("m2")), vec![Out::To(SessionId(3), ServerMsg::Error { code: "not_member".into() })]);
     }
 
     #[test]

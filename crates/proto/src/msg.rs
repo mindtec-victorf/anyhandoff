@@ -67,6 +67,7 @@ pub enum ClientMsg {
     /// Whether I show up in my colleagues' directory (default: yes).
     SetVisible { visible: bool },
     Peer { conn: ConnId, text: Sealed },
+    Park { conn: ConnId, pkg: PkgId, summary: Sealed, body: Sealed },
     End { conn: ConnId },
 }
 

@@ -65,6 +65,7 @@ impl Hub {
             ClientMsg::Accept { pkg, chat } => self.accept(now, sid, &email, &pkg, chat),
             ClientMsg::ToMailbox { pkg } => self.to_mailbox(now, sid, &email, &pkg),
             ClientMsg::Peer { conn, text } => self.peer(sid, &email, &conn, text),
+            ClientMsg::Park { conn, pkg, summary, body } => self.park(now, sid, &email, &conn, pkg, summary, body),
             ClientMsg::End { conn } => self.end(sid, &email, &conn),
         }
     }

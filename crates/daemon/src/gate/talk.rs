@@ -1,7 +1,7 @@
 //! Text between linked chats, a closed chat answering "unavailable", ending, and reconciling on Welcome.
 use std::collections::HashSet;
 
-use local::LocalEvent;
+use local::{LocalEvent, PackageBody};
 use proto::msg::{ClientMsg, Conn};
 use proto::seal::{Sealed, open, seal};
 
@@ -49,6 +49,18 @@ impl Gate {
         }
     }
 
+    /// Asks the relay to file `text` from `conn` in this account's own mailbox: a loose package with
+    /// no files, summary and body sealed with this account's own key. Returns no action when sealing fails.
+    fn park(&self, conn: String, text: &str) -> Vec<Action> {
+        let mine = self.keys.public_b64();
+        let summary: String = text.chars().take(80).collect();
+        let body = serde_json::to_vec(&PackageBody { message: text.into(), files: vec![] }).unwrap_or_default();
+        match (seal(&mine, summary.as_bytes()), seal(&mine, &body)) {
+            (Ok(summary), Ok(body)) => vec![Action::Relay(ClientMsg::Park { conn, pkg: uuid::Uuid::new_v4().to_string(), summary, body })],
+            _ => vec![],
+        }
+    }
+
     pub(crate) fn peer_in(&mut self, conn: String, from: String, text: &Sealed) -> Vec<Action> {
         let Some(link) = self.link_of(&conn) else { return vec![] };
         let Some(text) = open(&self.keys, text).ok().and_then(|b| String::from_utf8(b).ok()) else { return vec![] };
@@ -57,7 +69,9 @@ impl Gate {
             crate::runtime::log_delivery(&self.store, &link.my_chat, &format!("chat não encontrado (id {:?}); chats vistos: {}", link.my_chat_id, seen.join(" | ")));
             if text.starts_with(super::NOTICE) { return vec![]; }
             let me = self.email.clone().unwrap_or_default();
-            return self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora.", super::NOTICE, link.my_chat));
+            let mut out = self.park(conn.clone(), &text);
+            out.extend(self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora: a mensagem ficou na caixa postal e é lida quando o chat voltar.", super::NOTICE, link.my_chat)));
+            return out;
         };
         let (_, peer_chat) = self.peer_of(&link.conn);
         let text = format!("{text}{}", super::reply_footer(&from, &conn));
@@ -164,12 +178,18 @@ mod tests {
     }
 
     #[test]
-    fn closed_chat_answers_unavailable_and_delivers_nothing() {
+    fn closed_chat_parks_the_message_in_the_mailbox_and_tells_the_peer() {
         let (_d, mut g, peer) = linked();
         (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
         let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), b"oi").unwrap() });
         assert!(!out.iter().any(|a| matches!(a, Action::Deliver { .. })));
-        assert!(peer_text(&out, &peer).contains("indisponível"));
+        let parked = out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Park { conn, summary, body, .. }) => Some((conn.clone(), summary.clone(), body.clone())), _ => None }).expect("no Park");
+        assert_eq!(parked.0, "k1");
+        assert_eq!(open(&g.keys, &parked.1).unwrap(), b"oi");
+        let body: local::PackageBody = serde_json::from_slice(&open(&g.keys, &parked.2).unwrap()).unwrap();
+        assert_eq!((body.message.as_str(), body.files.len()), ("oi", 0));
+        let notice = peer_text(&out, &peer);
+        assert!(notice.contains("indisponível") && notice.contains("caixa postal"), "{notice}");
         let log = std::fs::read_to_string(g.store.paths.file("deliveries.log")).unwrap_or_default();
         assert!(log.contains("chat não encontrado") && log.contains("Docs FA [id-Docs FA]"), "{log}");
     }
@@ -195,7 +215,7 @@ mod tests {
         (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
         let notice = format!("{}O chat de c@m.com está indisponível agora.", crate::gate::NOTICE);
         let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&g.keys.public_b64(), notice.as_bytes()).unwrap() });
-        assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Peer { .. }))), "{out:?}");
+        assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Peer { .. }) | Action::Relay(ClientMsg::Park { .. }))), "{out:?}");
     }
 
     #[test]
