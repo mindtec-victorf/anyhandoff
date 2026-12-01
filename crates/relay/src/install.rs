@@ -66,4 +66,12 @@ mod tests {
         // and the files are free before the downloads overwrite them, or the person learns why not
         assert!(s.contains("Feche o Handoff"), "says what to do when a program is still running");
     }
+
+    fn render(relay: &str) -> String { install_script(relay) }
+
+    #[test] fn installer_never_asks() { let s = render("http://r:8787"); for bad in ["Read-Host", "pause", "exit "] { assert!(!s.contains(bad), "{bad}"); } }
+    #[test] fn installer_checks_smart_app_control_both_states() { let s = render("http://r:8787"); assert!(s.contains("VerifiedAndReputablePolicyState") && s.contains("-in 1, 2")); }
+    #[test] fn installer_reads_the_probe_exit_code() { let s = render("http://r:8787"); assert!(s.contains("-1073741515")); }
+    #[test] fn installer_ends_with_a_result_line() { let s = render("http://r:8787"); assert!(s.contains("RESULTADO PRONTO") && s.contains("RESULTADO PENDENTE") && s.contains("doctor")); }
+    #[test] fn installer_installs_claude_code_when_missing() { let s = render("http://r:8787"); assert!(s.contains("https://claude.ai/install.ps1") && s.contains("HANDOFF_CLAUDE")); }
 }
