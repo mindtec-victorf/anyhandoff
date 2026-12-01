@@ -9,6 +9,8 @@
 //!   handoff take [--from <email>]                                  "pega o pacote"
 //!   handoff end <conn>                                             end a connection
 //!   handoff prompt                                                 instructions to paste in any AI
+mod doctor;
+
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -42,7 +44,7 @@ pub fn pairing_line(s: &PairState) -> String {
     }
 }
 
-const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>";
+const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | doctor | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>";
 
 /// The chat-side commands, as the daemon request they become.
 pub fn request(a: &[&str]) -> Result<LocalReq, String> {
@@ -107,9 +109,14 @@ async fn run(req: LocalReq) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The user's home: `HOME`, else `USERPROFILE`, else empty.
+fn home() -> std::path::PathBuf { std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default() }
+
+/// The Handoff folder: `HANDOFF_DIR`, else `<home>/.handoff`.
+fn handoff_dir() -> std::path::PathBuf { std::env::var_os("HANDOFF_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| home().join(".handoff")) }
+
 async fn open() -> anyhow::Result<Ws> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default();
-    let secret = std::fs::read_to_string(std::env::var_os("HANDOFF_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".handoff")).join("local.secret"))
+    let secret = std::fs::read_to_string(handoff_dir().join("local.secret"))
         .map_err(|_| anyhow::anyhow!("handoffd ainda não rodou neste PC (falta ~/.handoff/local.secret). Inicie o handoffd primeiro."))?;
     let url = std::env::var("HANDOFF_LOCAL").unwrap_or_else(|_| "ws://127.0.0.1:8788/local".into());
     let mut req = url.into_client_request()?;
@@ -237,6 +244,7 @@ async fn main() {
         ["watch"] => watch().await,
         ["status"] => status().await,
         ["prompt"] => prompt().await,
+        ["doctor"] => std::process::exit(if doctor::run().await { 0 } else { 1 }),
         ["dnd", on @ ("on" | "off")] => async {
             let mut ws = open().await?;
             send(&mut ws, &LocalReq::SetDnd { on: on == "on" }).await?;
