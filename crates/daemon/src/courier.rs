@@ -170,7 +170,7 @@ fn deliver_with(bin: &PathBuf, sender: &str, chat: &str, text: &str) -> Result<(
         }
     };
     let (stdout, stderr) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
-    if !status.success() { return Err(format!("exit {status}: {}", stderr.chars().take(200).collect::<String>())); }
+    if !status.success() { return Err(local::claude::failure(status.code(), &stdout, &stderr)); }
     check_stream(&stdout, chat, text)
 }
 
