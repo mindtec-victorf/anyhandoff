@@ -823,6 +823,7 @@ dependencies = [
  "proto",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

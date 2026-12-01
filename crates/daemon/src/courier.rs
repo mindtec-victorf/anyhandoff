@@ -121,18 +121,23 @@ pub fn windows_profile() -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())).filter(|p| p.is_dir())
 }
 
-/// Every `claude` this PC has (WSL: the Linux one and the Windows one).
-pub struct ClaudeAgents { pub bins: Vec<PathBuf> }
+/// Every `claude` this PC has, found again on each call: `local::claude::current()` first, then `extra`
+/// (under WSL, the Windows `claude.exe`).
+pub fn bins(extra: &[PathBuf]) -> Vec<PathBuf> { std::iter::once(local::claude::current()).chain(extra.iter().cloned()).collect() }
+
+pub struct ClaudeAgents { pub extra: Vec<PathBuf> }
 impl Agents for ClaudeAgents {
-    fn list(&self) -> Vec<LocalChat> { merge_chats(self.bins.iter().map(chats_of).collect()) }
+    /// The chats every one of `bins(extra)` sees, each session once.
+    fn list(&self) -> Vec<LocalChat> { merge_chats(bins(&self.extra).iter().map(chats_of).collect()) }
 }
 
-pub struct ClaudeCourier { pub bins: Vec<PathBuf> }
+pub struct ClaudeCourier { pub extra: Vec<PathBuf> }
 impl Courier for ClaudeCourier {
+    /// Delivers through the one of `bins(extra)` whose side has `chat`; with one side, or none listing it, through the first.
     fn deliver(&self, sender: &str, chat: &str, text: &str) -> Result<(), String> {
-        // the side that has the chat delivers it; with one side (or none listing it) the first one tries
-        let hosts: Vec<(PathBuf, Vec<LocalChat>)> = if self.bins.len() > 1 { self.bins.iter().map(|b| (b.clone(), chats_of(b))).collect() } else { vec![] };
-        let bin = host_of(&hosts, chat).or(self.bins.first()).ok_or("no claude")?;
+        let bins = bins(&self.extra);
+        let hosts: Vec<(PathBuf, Vec<LocalChat>)> = if bins.len() > 1 { bins.iter().map(|b| (b.clone(), chats_of(b))).collect() } else { vec![] };
+        let bin = host_of(&hosts, chat).or(bins.first()).ok_or("no claude")?;
         deliver_with(bin, sender, chat, text)
     }
 }

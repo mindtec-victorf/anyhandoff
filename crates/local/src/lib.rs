@@ -1,4 +1,5 @@
 //! What the tray app and the MCP server say to the daemon, and the sealed package body.
+pub mod claude;
 pub mod discover;
 pub mod prompt;
 
