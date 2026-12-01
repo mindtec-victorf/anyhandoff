@@ -17,9 +17,25 @@ pub fn base_url(host: Option<&str>) -> Option<String> {
     (!h.is_empty() && h.len() <= 255 && h.chars().all(|c| c.is_ascii_alphanumeric() || ".:-[]".contains(c))).then(|| format!("http://{h}"))
 }
 
+/// The address the installer points at: `public` (`HANDOFF_PUBLIC_URL`, for a relay behind an HTTPS proxy) when it is
+/// an `http://` or `https://` address with only address characters, else `base_url(host)`.
+pub fn installer_base(public: Option<&str>, host: Option<&str>) -> Option<String> {
+    let public = public.map(|p| p.trim().trim_end_matches('/')).filter(|p| {
+        let rest = p.strip_prefix("https://").or_else(|| p.strip_prefix("http://")).unwrap_or_default();
+        base_url(Some(rest)).is_some()
+    });
+    public.map(str::to_string).or_else(|| base_url(host))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn a_relay_behind_https_points_the_installer_at_its_public_address() {
+        assert_eq!(installer_base(Some("https://handoff.exemplo.com/"), Some("127.0.0.1:8787")), Some("https://handoff.exemplo.com".into()));
+        assert_eq!(installer_base(None, Some("192.168.15.14:8787")), Some("http://192.168.15.14:8787".into()));
+        for bad in ["ftp://x", "https://x\"; rm", "https://a b", "https://"] { assert_eq!(installer_base(Some(bad), Some("h:1")), Some("http://h:1".into()), "{bad}") }
+    }
 
     #[test] fn only_the_programs_can_be_downloaded() {
         assert_eq!(download_name("handoff-tray.exe"), Some("handoff-tray.exe"));

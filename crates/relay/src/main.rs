@@ -22,6 +22,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let mut state = AppState::new(Hub::new(Timings::default(), store.clone()), Auth::new(store, mailer), clock);
     if let Some(dist) = std::env::var_os("HANDOFF_DIST") { state = state.with_dist(dist.into()) }
+    if let Ok(url) = std::env::var("HANDOFF_PUBLIC_URL") { state = state.with_public(url) }
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     // the same address on UDP answers trays looking for a relay on the network
     match tokio::net::UdpSocket::bind(&bind).await {

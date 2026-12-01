@@ -32,14 +32,17 @@ pub struct AppState {
     next: Arc<AtomicU64>,
     /// Where `/download/` reads the programs from (`HANDOFF_DIST`); none = nothing to download.
     dist: Option<std::path::PathBuf>,
+    public: Option<String>,
 }
 
 impl AppState {
     pub fn new(hub: Hub, auth: Auth, clock: Arc<dyn Fn() -> u64 + Send + Sync>) -> AppState {
-        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None }
+        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None }
     }
 
     pub fn with_dist(mut self, dir: std::path::PathBuf) -> AppState { self.dist = Some(dir); self }
+    /// The address the installer hands out instead of the request's `Host` (`HANDOFF_PUBLIC_URL`).
+    pub fn with_public(mut self, url: String) -> AppState { self.public = Some(url); self }
 
     fn deliver(&self, outs: Vec<Out>) {
         let mut socks = self.socks.lock().unwrap();
@@ -53,9 +56,9 @@ impl AppState {
 }
 
 /// The one-line installer (`irm <relay>/install | iex`), pointing back at this relay.
-async fn install(headers: HeaderMap) -> Response {
+async fn install(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let host = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok());
-    match crate::install::base_url(host) {
+    match crate::install::installer_base(st.public.as_deref(), host) {
         Some(base) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], crate::install::install_script(&base)).into_response(),
         None => StatusCode::BAD_REQUEST.into_response(),
     }
