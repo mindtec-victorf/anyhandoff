@@ -113,6 +113,7 @@ fn fail(status: StatusCode, code: &str) -> Response { (status, Json(json!({ "err
 fn auth_error(e: AuthError) -> Response {
     match e {
         AuthError::BadEmail => fail(StatusCode::BAD_REQUEST, "bad_email"),
+        AuthError::NotAllowed => fail(StatusCode::FORBIDDEN, "not_allowed"),
         AuthError::TooSoon => fail(StatusCode::TOO_MANY_REQUESTS, "too_soon"),
         AuthError::NoCode => fail(StatusCode::UNAUTHORIZED, "no_code"),
         AuthError::Expired => fail(StatusCode::UNAUTHORIZED, "expired"),

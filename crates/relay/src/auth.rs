@@ -72,20 +72,47 @@ impl Mailer for SmtpMailer {
     }
 }
 
+/// The `with_allow` entries from `raw` (`HANDOFF_ALLOW`: separated by commas or spaces). `None` admits everyone,
+/// which only a relay that is not `public` may do: a public relay without entries is an error.
+pub fn allow_list(raw: Option<&str>, public: bool) -> anyhow::Result<Option<Vec<String>>> {
+    let entries: Vec<String> = raw.unwrap_or_default().split([',', ' ']).filter(|e| !e.is_empty()).map(str::to_string).collect();
+    match (entries.is_empty(), public) {
+        (false, _) => Ok(Some(entries)),
+        (true, false) => Ok(None),
+        (true, true) => anyhow::bail!("relay público sem HANDOFF_ALLOW: liste quem pode entrar (e-mails ou @domínio, separados por vírgula)"),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
-pub enum AuthError { BadEmail, TooSoon, NoCode, Expired, WrongCode, TooManyAttempts }
+pub enum AuthError { BadEmail, NotAllowed, TooSoon, NoCode, Expired, WrongCode, TooManyAttempts }
 
 struct Pending { code: String, sent_at: u64, attempts: u8 }
 
-pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>>, issued: Mutex<HashMap<String, Vec<u64>>> }
+pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>>, issued: Mutex<HashMap<String, Vec<u64>>>, allow: Option<Vec<String>> }
 
 fn hash(token: &str) -> String { B64URL.encode(Sha256::digest(token.as_bytes())) }
 
 impl Auth {
-    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default(), issued: Mutex::default() } }
+    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default(), issued: Mutex::default(), allow: None } }
 
+    /// Lets only these in: an entry `@domain` admits every address of exactly that domain, any other entry that
+    /// one address; case and surrounding spaces are ignored. Without a list every address is admitted.
+    pub fn with_allow(mut self, entries: &[String]) -> Auth {
+        self.allow = Some(entries.iter().map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect());
+        self
+    }
+
+    /// Whether the normalized `email` is admitted by the list given to `with_allow`.
+    fn allowed(&self, email: &str) -> bool {
+        let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
+        self.allow.as_ref().is_none_or(|l| l.iter().any(|e| e.strip_prefix('@').map_or(e == email, |d| d == domain)))
+    }
+
+    /// Sends a fresh code to an admitted `email`. Errors: `BadEmail`, `NotAllowed` (no email is sent), `TooSoon`
+    /// (30 s between codes, 5 an hour), `NoCode` when the mailer fails.
     pub fn request_code(&self, now_ms: u64, email: &str) -> Result<(), AuthError> {
         let email = normalize_email(email).ok_or(AuthError::BadEmail)?;
+        if !self.allowed(&email) { return Err(AuthError::NotAllowed); }
         let mut codes = self.codes.lock().unwrap();
         if codes.get(&email).is_some_and(|p| now_ms < p.sent_at + RESEND_MS) { return Err(AuthError::TooSoon); }
         let mut issued = self.issued.lock().unwrap();
@@ -115,7 +142,8 @@ impl Auth {
         Ok(token)
     }
 
-    pub fn email_for(&self, token: &str) -> Option<String> { self.store.email_for_token(&hash(token)) }
+    /// The email a token belongs to, while that email is still admitted.
+    pub fn email_for(&self, token: &str) -> Option<String> { self.store.email_for_token(&hash(token)).filter(|e| self.allowed(e)) }
 }
 
 #[cfg(test)]
@@ -183,6 +211,35 @@ mod tests {
         assert_eq!(auth.email_for(&t1), None);
         assert!(auth.email_for(&t2).is_some());
     }
+    #[test]
+    fn only_listed_emails_and_domains_get_a_code() {
+        let mail = Arc::new(CaptureMailer::default());
+        let auth = Auth::new(Arc::new(MemStore::default()), mail.clone()).with_allow(&["Bob@Example.com".into(), "@amigos.dev".into()]);
+        assert!(matches!(auth.request_code(0, "estranho@example.com"), Err(AuthError::NotAllowed)));
+        assert_eq!(mail.last(), "", "no email goes to an address off the list");
+        assert!(matches!(auth.request_code(0, "x@sub.amigos.dev"), Err(AuthError::NotAllowed)), "a domain entry is that domain only");
+        assert!(auth.request_code(0, "bob@example.com").is_ok());
+        assert!(auth.request_code(0, " Ana@Amigos.dev ").is_ok());
+    }
+
+    #[test]
+    fn a_token_stops_working_when_its_email_leaves_the_list() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mail = Arc::new(CaptureMailer::default());
+        let open = Auth::new(store.clone(), mail.clone());
+        open.request_code(0, "c@x.com").unwrap();
+        let t = open.verify(1, "c@x.com", &mail.last()).unwrap();
+        assert!(open.email_for(&t).is_some(), "no list: everyone");
+        assert_eq!(Auth::new(store, mail).with_allow(&["@y.com".into()]).email_for(&t), None);
+    }
+
+    #[test]
+    fn a_public_relay_needs_a_list() {
+        assert!(allow_list(None, true).is_err() && allow_list(Some(" , "), true).is_err());
+        assert_eq!(allow_list(Some("a@x.com, @amigos.dev  b@y.com"), true).unwrap(), Some(vec!["a@x.com".into(), "@amigos.dev".into(), "b@y.com".into()]));
+        assert_eq!(allow_list(None, false).unwrap(), None);
+    }
+
     #[test]
     fn at_most_five_codes_per_hour() {
         let (auth, _) = auth_with_capture();

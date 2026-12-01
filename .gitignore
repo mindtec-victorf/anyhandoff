@@ -4,6 +4,7 @@
 /spike
 /rune-spike
 tray/vendor/
+tray/target/
 
 # internal design notes and spikes
 docs/superpowers/

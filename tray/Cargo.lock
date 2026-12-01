@@ -1253,6 +1253,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "trayui",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1679,6 +1680,7 @@ version = "0.1.0"
 dependencies = [
  "proto",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3655,6 +3657,7 @@ dependencies = [
  "local",
  "proto",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

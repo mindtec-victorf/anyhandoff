@@ -20,14 +20,22 @@ async fn main() -> anyhow::Result<()> {
         (Err(_), Some(file)) => Arc::new(CodesFile::new(file.into(), clock.clone())),
         _ => { eprintln!("relay: HANDOFF_SMTP_URL unset, login codes go to stderr"); Arc::new(DevMailer) }
     };
-    let mut state = AppState::new(Hub::new(Timings::default(), store.clone()), Auth::new(store, mailer), clock);
+    let public = std::env::var("HANDOFF_PUBLIC_URL").ok();
+    let mut auth = Auth::new(store.clone(), mailer);
+    if let Some(list) = relay::auth::allow_list(std::env::var("HANDOFF_ALLOW").ok().as_deref(), public.is_some())? {
+        eprintln!("relay: só entram {}", list.join(", "));
+        auth = auth.with_allow(&list);
+    }
+    let mut state = AppState::new(Hub::new(Timings::default(), store), auth, clock);
     if let Some(dist) = std::env::var_os("HANDOFF_DIST") { state = state.with_dist(dist.into()) }
-    if let Ok(url) = std::env::var("HANDOFF_PUBLIC_URL") { state = state.with_public(url) }
+    if let Some(url) = public.clone() { state = state.with_public(url) }
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     // the same address on UDP answers trays looking for a relay on the network
-    match tokio::net::UdpSocket::bind(&bind).await {
-        Ok(sock) => { tokio::spawn(relay::net::answer_discovery(sock)); }
-        Err(e) => eprintln!("relay: no network discovery ({e})"),
+    if public.is_none() {
+        match tokio::net::UdpSocket::bind(&bind).await {
+            Ok(sock) => { tokio::spawn(relay::net::answer_discovery(sock)); }
+            Err(e) => eprintln!("relay: no network discovery ({e})"),
+        }
     }
     eprintln!("relay: listening on {bind}");
     serve(listener, state).await
