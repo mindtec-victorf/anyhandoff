@@ -11,6 +11,7 @@ pub struct Facts<'a> {
     pub allow: Option<&'a [String]>,
     pub by_email: bool,
     pub dist: Option<&'a Path>,
+    pub local_only: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -73,28 +74,58 @@ pub fn orb_at(rows: u32, color: bool, t: f32, k: f32) -> Vec<String> {
     }).collect()).collect()
 }
 
-/// The screen the relay opens with: the orb, and beside it the name and version, the address, how to install
-/// a PC, who may log in, where login codes go, and a warning for each program missing from `dist` (or for no
-/// `dist` at all); then a rule under which the live events follow.
+/// The screen the relay opens with: the orb, and beside it the name, version and address, then the next steps
+/// to make it usable, each marked done (`√`), to do (`×`, the installer or friends cannot work without it) or
+/// worth doing (`!`), with the variable that changes it: who can reach it (`local_only`), the five programs in
+/// `dist`, how login codes arrive and who may log in; last, the command that connects a PC. Then a rule under
+/// which the live events follow.
 pub fn header(f: &Facts, color: bool) -> String {
     let dim = |t: &str| paint(color, "2", t);
-    let mut side = vec![
-        String::new(),
-        format!("{} {}", paint(color, "1", "handoff relay"), dim(concat!("v", env!("CARGO_PKG_VERSION")))),
-        paint(color, "38;2;100;210;255", &f.address),
-        String::new(),
-        format!("{} {}", dim("instalar  "), format_args!("irm {}/install | iex", f.address.trim_end_matches('/'))),
-        format!("{} {}", dim("entra     "), f.allow.map_or("qualquer e-mail".to_string(), |l| l.join(", "))),
-        format!("{} {}", dim("códigos   "), if f.by_email { "por e-mail" } else { "aparecem aqui, no console" }),
-    ];
+    let url = f.address.trim_end_matches('/');
+    let port = url.rsplit(':').next().filter(|p| p.chars().all(|c| c.is_ascii_digit())).unwrap_or("8787");
     let missing: Vec<&str> = match f.dist {
         None => crate::install::PROGRAMS.to_vec(),
         Some(dir) => crate::install::PROGRAMS.iter().copied().filter(|p| !dir.join(p).is_file()).collect(),
     };
-    if !missing.is_empty() {
-        side.push(String::new());
-        side.push(paint(color, "33", &format!("▲ o instalador não funciona: faltam {} de 5 programas em {}", missing.len(), f.dist.map_or("HANDOFF_DIST (não definido)".into(), |d| d.display().to_string()))));
+    let mut side = vec![
+        String::new(),
+        format!("{} {}", paint(color, "1", "handoff relay"), dim(concat!("v", env!("CARGO_PKG_VERSION")))),
+        paint(color, "38;2;100;210;255", url),
+        String::new(),
+        dim("PRÓXIMOS PASSOS"),
+    ];
+    let mut step = |mark: &str, title: String, hints: &[String]| {
+        let sgr = match mark { "√" => "32", "×" => "31", _ => "33" };
+        side.push(format!("{} {title}", paint(color, sgr, mark)));
+        for h in hints { side.push(format!("  {}", dim(h))) }
+    };
+    if f.local_only {
+        step("!", "só este PC alcança o relay".into(), &[format!("para a rede toda: HANDOFF_BIND=0.0.0.0:{port}")]);
+    } else {
+        step("√", format!("endereço {url}"), &[]);
     }
+    if missing.is_empty() {
+        step("√", "os 5 programas do instalador estão prontos".into(), &[]);
+    } else {
+        let folder = f.dist.map_or("HANDOFF_DIST=<pasta>".to_string(), |d| d.display().to_string());
+        step("×", format!("faltam {} de 5 programas: o instalador não funciona", missing.len()), &[
+            format!("ponha {} em {folder}", missing.join(", ")),
+        ]);
+    }
+    if f.by_email {
+        step("√", "códigos de login vão por e-mail".into(), &[]);
+    } else {
+        step("!", "códigos de login aparecem aqui, no console".into(), &["por e-mail: HANDOFF_SMTP_URL=smtps://usuário:senha@host:465?from=<remetente>".into()]);
+    }
+    match f.allow {
+        Some(list) => step("√", format!("entram: {}", list.join(", ")), &[]),
+        None => step("!", "qualquer e-mail entra".into(), &["para limitar: HANDOFF_ALLOW=@suaempresa.com,ana@gmail.com".into()]),
+    }
+    if f.local_only || !missing.is_empty() || !f.by_email || f.allow.is_none() {
+        side.push(dim("mude as variáveis e reinicie o relay"));
+    }
+    side.push(String::new());
+    side.push(format!("{} num PC: {}", paint(color, "38;2;100;210;255", "→"), paint(color, "1", &format!("irm {url}/install | iex"))));
     let art = orb(ORB_ROWS, color);
     let mut out = String::from("\n");
     for i in 0..art.len().max(side.len()) {
@@ -183,15 +214,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_header_says_how_to_install_and_what_is_missing() {
+    fn the_header_lists_what_is_done_and_what_to_do_next() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("handoff.exe"), b"x").unwrap();
         let allow = vec!["@m.com".to_string()];
-        let h = header(&Facts { address: "https://relay.m.com/".into(), allow: Some(&allow), by_email: true, dist: Some(dir.path()) }, false);
-        assert!(h.contains("irm https://relay.m.com/install | iex") && h.contains("@m.com") && h.contains("por e-mail"), "{h}");
-        assert!(h.contains("faltam 4 de 5"), "{h}");
-        let h = header(&Facts { address: "http://x".into(), allow: None, by_email: false, dist: None }, false);
-        assert!(h.contains("qualquer e-mail") && h.contains("faltam 5 de 5") && h.contains("aparecem aqui"), "{h}");
+        let h = header(&Facts { address: "https://relay.m.com/".into(), allow: Some(&allow), by_email: true, dist: Some(dir.path()), local_only: false }, false);
+        assert!(h.contains("num PC: irm https://relay.m.com/install | iex") && h.contains("entram: @m.com") && h.contains("√ códigos de login vão por e-mail"), "{h}");
+        assert!(h.contains("× faltam 4 de 5") && !h.contains("ponha handoffd.exe, handoff.exe,"), "{h}");
+        let h = header(&Facts { address: "http://127.0.0.1:8799".into(), allow: None, by_email: false, dist: None, local_only: true }, false);
+        for want in ["HANDOFF_BIND=0.0.0.0:8799", "HANDOFF_DIST=<pasta>", "HANDOFF_SMTP_URL=", "HANDOFF_ALLOW=", "reinicie o relay"] { assert!(h.contains(want), "{want}: {h}") }
     }
 
     #[test]
