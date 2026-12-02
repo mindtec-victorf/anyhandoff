@@ -13,7 +13,7 @@ use relay::store::{RedbStore, Store};
 async fn main() -> anyhow::Result<()> {
     let bind = std::env::var("HANDOFF_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let db = std::env::var("HANDOFF_DB").unwrap_or_else(|_| "./relay.redb".into());
-    let store: Arc<dyn Store> = Arc::new(RedbStore::open(db.as_ref())?);
+    let store: Arc<dyn Store> = Arc::new(RedbStore::open_waiting(db.as_ref(), std::time::Duration::from_secs(120))?);
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
     let mailer: Arc<dyn Mailer> = match (std::env::var("HANDOFF_SMTP_URL"), std::env::var_os("HANDOFF_CODES_FILE")) {
         (Ok(url), _) => Arc::new(SmtpMailer::from_url(&url)?),

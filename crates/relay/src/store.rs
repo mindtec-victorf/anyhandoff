@@ -63,6 +63,20 @@ impl RedbStore {
         Ok(RedbStore { db })
     }
 
+    /// `open`, trying again every 250 ms for up to `wait` while another process still holds the database (a relay
+    /// being replaced in a rolling update); any other error, or the database still held after `wait`, is returned.
+    pub fn open_waiting(path: &std::path::Path, wait: std::time::Duration) -> anyhow::Result<RedbStore> {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            match Self::open(path) {
+                Err(e) if matches!(e.downcast_ref::<redb::DatabaseError>(), Some(redb::DatabaseError::DatabaseAlreadyOpen)) && std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                r => return r,
+            }
+        }
+    }
+
     fn get(&self, t: redb::TableDefinition<&str, &str>, k: &str) -> Option<String> {
         let r = self.db.begin_read().ok()?;
         r.open_table(t).ok()?.get(k).ok()?.map(|v| v.value().to_string())
@@ -148,5 +162,18 @@ mod tests {
         assert_eq!(s.pubkey("v@m.com").as_deref(), Some("PK"));
         assert_eq!(s.mailbox("c@m.com").len(), 1);
         assert_eq!(s.conns_of("c@m.com").len(), 1);
+    }
+
+    #[test]
+    fn a_new_relay_waits_for_the_old_one_to_let_go_of_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("relay.redb");
+        let old = RedbStore::open(&p).unwrap();
+        old.put_conn(&conn("k1", "v@m.com", "c@m.com"));
+        assert!(RedbStore::open_waiting(&p, std::time::Duration::from_millis(300)).is_err(), "still held: gives up");
+        let t = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(400)); drop(old) });
+        let new = RedbStore::open_waiting(&p, std::time::Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+        assert_eq!(new.conns_of("c@m.com").len(), 1);
     }
 }
