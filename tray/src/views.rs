@@ -254,8 +254,22 @@ fn calling(s: &State, peer: &str, state: &proto::msg::PairState) -> El {
         .child(title(head).align(Align::Center).max_lines(1).mt(14.0)).child(line(peer.to_string(), type_::LABEL, grey()).mt(6.0)).child(small(status).mt(6.0)))
 }
 
+/// The code entry: six rounded cells showing the typed digits, the next empty cell outlined in blue, under a
+/// transparent input of the same size that takes clicks, typing, pasting and deleting; `input` is that input.
+fn code_cells(s: &State, input: El) -> El {
+    let digits: Vec<String> = s.code.text.chars().filter(char::is_ascii_digit).take(6).map(String::from).collect();
+    let mut cells = row().gap(8.0).w_full().center();
+    for i in 0..6 {
+        let next = i == digits.len();
+        cells = cells.child(el().size(38.0, 48.0).radius(10.0).fill(Color::WHITE.alpha(0.06))
+            .border(1.5, if next { blue() } else { Color::WHITE.alpha(0.12) }).center()
+            .child(text(digits.get(i).cloned().unwrap_or_default()).font(type_::TITLE).color(Color::WHITE)));
+    }
+    el().w_full().h(48.0).child(cells).child(input.absolute(0.0, 0.0).w_full().h(48.0))
+}
+
 /// The sign-in box: the e-mail step, or the code step, which names the address the code went to, takes the
-/// 6 digits in one large centred field, sends them by itself once all 6 are typed, and offers to change the e-mail.
+/// 6 digits in `code_cells`, sends them by itself once all 6 are typed, and offers to change the e-mail.
 fn login(s: &State, step: LoginStep, email: &str, error: Option<&str>) -> El {
     let code = |s: &mut State| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) };
     let mut b = match step {
@@ -267,8 +281,8 @@ fn login(s: &State, step: LoginStep, email: &str, error: Option<&str>) -> El {
         LoginStep::Code => col().gap(10.0).child(title("Confira seu e-mail"))
             .child(small("Mandamos um código de 6 dígitos para"))
             .child(line(email.to_string(), type_::BODY, Color::WHITE))
-            .child(field(text_input(&s.code, type_::TITLE).key("code").single_line().autofocus().align(Align::Center).w_full()
-                .color(Color::WHITE).placeholder("000000", grey())
+            .child(code_cells(s, text_input(&s.code, type_::TITLE).key("code").single_line().autofocus()
+                .color(Color::WHITE.alpha(0.0)).caret(Color::WHITE.alpha(0.0), Color::WHITE.alpha(0.0))
                 .on_edit(|s: &mut State| &mut s.code)
                 .on_input_change(|s: &mut State, _| { let c = s.code.text.trim().to_string(); if c.len() == 6 && c.chars().all(|x| x.is_ascii_digit()) { s.act(Action::LoginCode(c)) } })
                 .on_submit(move |s: &mut State, _| code(s))))
