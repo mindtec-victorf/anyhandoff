@@ -63,8 +63,8 @@ impl RedbStore {
         Ok(RedbStore { db })
     }
 
-    /// `open`, trying again every 250 ms for up to `wait` while another process still holds the database (a relay
-    /// being replaced in a rolling update); any other error, or the database still held after `wait`, is returned.
+    /// `open`, trying again every 250 ms for up to `wait` while another process still holds the database; any other
+    /// error, or the database still held after `wait`, is returned.
     pub fn open_waiting(path: &std::path::Path, wait: std::time::Duration) -> anyhow::Result<RedbStore> {
         let until = std::time::Instant::now() + wait;
         loop {
