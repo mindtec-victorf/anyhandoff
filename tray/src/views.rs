@@ -21,7 +21,7 @@ pub fn boxed(s: &State, child: El) -> El {
     // a request first "thinks": the small island with three dots, as in the prototype
     let thinking = s.ui.thinking(s.t);
     let (w, h) = if thinking { (64.0, Some(30.0)) } else { box_size(screen, matches!(screen, Screen::Incoming { hover: true, .. })) };
-    let pad = match screen { _ if thinking => 0.0, Screen::Pill { .. } => 0.0, Screen::Menu => 6.0, Screen::Contacts { .. } => 10.0, _ => 20.0 };
+    let pad = match screen { _ if thinking => 0.0, Screen::Pill { .. } | Screen::Working { .. } => 0.0, Screen::Menu => 6.0, Screen::Contacts { .. } => 10.0, _ => 20.0 };
     // the menu is the prototype's dark grey sheet; every other box is pure black
     let fill = if matches!(screen, Screen::Menu) { c("#242426").alpha(0.94) } else { Color::BLACK };
     let mut b = col().key("box").w(w).radius(if thinking { 15.0 } else { box_radius(screen) }).fill(fill).padding(pad).gap(10.0).child(child);
@@ -43,8 +43,8 @@ fn button(key: &str, label: &str, primary: bool) -> El {
         .child(text(label.to_string()).font(type_::BODY).color(Color::WHITE))
 }
 
-/// Share of the 30 s still left: 1.0 just shown, 0.0 run out.
-pub fn clock_fraction(t: f64, deadline: f64) -> f32 { ((deadline - t) / 30.0).clamp(0.0, 1.0) as f32 }
+/// Share of the 2 min still left: 1.0 just shown, 0.0 run out.
+pub fn clock_fraction(t: f64, deadline: f64) -> f32 { ((deadline - t) / 120.0).clamp(0.0, 1.0) as f32 }
 
 /// The countdown: a white wedge that shrinks clockwise from the top.
 fn clock(f: f32) -> El {
@@ -65,17 +65,24 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::Disconnected => boxed(s, col().gap(6.0).center().h_full()
             .child(text("Handoff desconectado").key("disconnected").font(type_::TITLE).color(Color::WHITE))
             .child(small("Tentando de novo a cada 2 s…"))),
-        Screen::Pill { text: t, .. } => boxed(s, row().key("pill").w_full().h_full().center().gap(8.0)
-            .child(text("✓").color(green())).child(text(t.clone()).font(type_::LABEL).color(Color::WHITE))),
+        Screen::Pill { text: t, .. } => boxed(s, row().key("pill").w_full().h_full().center().gap(8.0).px(14.0)
+            .child(text("✓").color(green())).child(line(t.clone(), type_::LABEL, Color::WHITE))),
         Screen::Incoming { req, deadline, .. } => incoming(s, req, *deadline),
         Screen::PickChat { deadline, chats, .. } => pick(s, chats, *deadline),
         Screen::Panel { tab } => panel(s, *tab),
         Screen::Calling { peer, state, .. } => calling(s, peer, state),
-        Screen::Login { step, error, .. } => login(s, *step, error.as_deref()),
+        Screen::Login { step, email, error, .. } => login(s, *step, email, error.as_deref()),
         Screen::Compose { files, note, to, error } => compose(s, files, note, to, error.as_deref()),
         Screen::Settings => settings(s),
+        Screen::Working { text: t, .. } => {
+            let dots = trayui::motion::thinking_dots(s.t);
+            boxed(s, row().key("working").w_full().h_full().center().gap(8.0).px(14.0)
+                .child(row().gap(3.0).center_y().children(dots.map(|o| el().size(4.0, 4.0).radius(2.0).fill(Color::WHITE.alpha(o)))))
+                .child(line(t.clone(), type_::LABEL, Color::WHITE)))
+        }
         Screen::Menu => menu(s),
         Screen::Contacts { query, sel, draft } => contacts(s, query, *sel, draft.is_some()),
+        Screen::FoundRelays { urls } => found_relays(s, urls),
         Screen::PinHint => boxed(s, col().gap(10.0)
             .child(title("Deixe a bolinha à vista"))
             .child(small("O Windows esconde ícones novos na setinha ^ da barra. Arraste a bolinha de lá para a barra: assim você vê quando alguém quer se conectar."))
@@ -129,10 +136,27 @@ fn pick(s: &State, chats: &[local::LocalChat], deadline: Option<f64>) -> El {
         .child(list))
 }
 
-/// A person's little orb, the prototype's `.mo`: their steady colour on black.
-fn orb(email: &str) -> El {
-    let [r, g, b] = trayui::fx::hsl(trayui::contacts::hue_of(email), 1.0, 0.5);
-    el().size(28.0, 28.0).radius(14.0).fill(c(&format!("#{r:02x}{g:02x}{b:02x}")).alpha(0.55)).border(0.5, Color::WHITE.alpha(0.2))
+/// A person's little orb, the prototype's `.mo`: their colour glowing on black.
+fn orb(s: &State, email: &str) -> El { el().size(28.0, 28.0).radius(14.0).pixels(&s.orb_px(email)) }
+
+/// A colleague's orb carries a dot: green online, amber in "não perturbe".
+fn orb_with_status(s: &State, email: &str, status: Option<proto::msg::Status>) -> El {
+    let Some(st) = status else { return orb(s, email) };
+    let dot = if st == proto::msg::Status::Dnd { c("#FF9F0A") } else { green() };
+    col().size(28.0, 28.0).radius(14.0).pixels(&s.orb_px(email)).justify_end().items_end()
+        .child(el().size(10.0, 10.0).radius(5.0).fill(dot).border(1.5, Color::BLACK))
+}
+
+/// Relays that answered on this network: one row each; a press points this PC at it.
+fn found_relays(s: &State, urls: &[String]) -> El {
+    let mut b = col().gap(10.0).child(title("Achei o Handoff na rede")).child(small("Escolha por qual entrar"));
+    for (i, url) in urls.iter().enumerate() {
+        let u = url.clone();
+        b = b.child(row().key(&format!("relay-{i}")).h(40.0).px(12.0).radius(12.0).center_y().fill(Color::WHITE.alpha(0.06))
+            .child(line(url.trim_start_matches("http://").to_string(), type_::BODY, Color::WHITE).grow(1.0))
+            .on_press(move |s: &mut State| s.act(Action::UseRelay(u.clone()))));
+    }
+    boxed(s, b.child(button("relays-back", "Voltar", false).on_press(|s: &mut State| s.act(Action::Back))))
 }
 
 /// The prototype's panel: a segmented control (Conexões n/3 | Caixa postal with a red count),
@@ -161,9 +185,9 @@ fn panel(s: &State, tab: Tab) -> El {
                     .on_hover_change(move |s: &mut State, inside, _| s.hover_link = inside.then(|| hid.clone()))
                     .on_press(move |s: &mut State| s.act(Action::EndConn(id.clone())));
                 body = body.child(row().key(&format!("conn-{}", cv.id)).h(48.0).px(6.0).gap(10.0).center_y()
-                    .child(orb(&cv.peer))
+                    .child(orb(s, &cv.peer))
                     .child(col().grow(1.0).shrink().child(line(display_name(&cv.peer).to_string(), type_::BODY, Color::WHITE))
-                        .child(line(format!("{} ↔ {}", cv.my_chat, cv.peer_chat), type_::LABEL, c("#EBEBF5").alpha(0.36))))
+                        .child(line(if cv.code.is_empty() { format!("{} ↔ {}", cv.my_chat, cv.peer_chat) } else { format!("{} ↔ {} · código {}", cv.my_chat, cv.peer_chat, cv.code) }, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                     .child(link));
             }
             // three slots: lit for each connection in use
@@ -178,7 +202,7 @@ fn panel(s: &State, tab: Tab) -> El {
                 let what = if m.kind == proto::msg::Kind::Pairing { format!("Pedido de pareamento · {}", m.summary) } else { m.summary.clone() };
                 body = body.child(row().key(&format!("mail-{}", m.pkg)).h(48.0).px(6.0).gap(10.0).center_y()
                     .on_press(move |s: &mut State| s.act(Action::OpenMail(open.clone())))
-                    .child(orb(&m.from))
+                    .child(orb(s, &m.from))
                     .child(col().grow(1.0).shrink().child(line(display_name(&m.from).to_string(), type_::BODY, Color::WHITE))
                         .child(line(what, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                     .child(text(trayui::ui::ago(m.at_ms, now)).font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)))
@@ -230,17 +254,40 @@ fn calling(s: &State, peer: &str, state: &proto::msg::PairState) -> El {
         .child(title(head).align(Align::Center).max_lines(1).mt(14.0)).child(line(peer.to_string(), type_::LABEL, grey()).mt(6.0)).child(small(status).mt(6.0)))
 }
 
-fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
-    let mut b = col().gap(10.0).child(title("Entrar"));
-    b = match step {
-        LoginStep::Email => b.child(small("Use o e-mail do trabalho"))
+/// The code entry: six rounded cells showing the typed digits, the next empty cell outlined in blue, under a
+/// transparent input of the same size that takes clicks, typing, pasting and deleting; `input` is that input.
+fn code_cells(s: &State, input: El) -> El {
+    let digits: Vec<String> = s.code.text.chars().filter(char::is_ascii_digit).take(6).map(String::from).collect();
+    let mut cells = row().gap(8.0).w_full().center();
+    for i in 0..6 {
+        let next = i == digits.len();
+        cells = cells.child(el().size(38.0, 48.0).radius(10.0).fill(Color::WHITE.alpha(0.06))
+            .border(1.5, if next { blue() } else { Color::WHITE.alpha(0.12) }).center()
+            .child(text(digits.get(i).cloned().unwrap_or_default()).font(type_::TITLE).color(Color::WHITE)));
+    }
+    el().w_full().h(48.0).child(cells).child(input.absolute(0.0, 0.0).w_full().h(48.0))
+}
+
+/// The sign-in box: the e-mail step, or the code step, which names the address the code went to, takes the
+/// 6 digits in `code_cells`, sends them by itself once all 6 are typed, and offers to change the e-mail.
+fn login(s: &State, step: LoginStep, email: &str, error: Option<&str>) -> El {
+    let code = |s: &mut State| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) };
+    let mut b = match step {
+        LoginStep::Email => col().gap(10.0).child(title("Entrar")).child(small("Use o e-mail do trabalho"))
             .child(text_input(&s.email, type_::BODY).key("email").single_line().color(Color::WHITE).placeholder("voce@empresa.com", grey())
                 .on_edit(|s: &mut State| &mut s.email).on_submit(|s: &mut State, _| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) }))
-            .child(button("login-next", "Enviar código", true).on_press(|s: &mut State| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) })),
-        LoginStep::Code => b.child(small("Digite o código de 6 dígitos — chega por e-mail ou, na rede local, na janela do relay"))
-            .child(text_input(&s.code, type_::TITLE).key("code").single_line().color(Color::WHITE).placeholder("000000", grey())
-                .on_edit(|s: &mut State| &mut s.code).on_submit(|s: &mut State, _| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) }))
-            .child(button("login-next", "Entrar", true).on_press(|s: &mut State| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) })),
+            .child(button("login-next", "Enviar código", true).on_press(|s: &mut State| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) }))
+            .child(text("Procurar o Handoff na rede").key("find-relays").font(type_::LABEL).color(blue()).on_press(|s: &mut State| s.act(Action::FindRelays))),
+        LoginStep::Code => col().gap(10.0).child(title("Confira seu e-mail"))
+            .child(small("Mandamos um código de 6 dígitos para"))
+            .child(line(email.to_string(), type_::BODY, Color::WHITE))
+            .child(code_cells(s, text_input(&s.code, type_::TITLE).key("code").single_line().autofocus()
+                .color(Color::WHITE.alpha(0.0)).caret(Color::WHITE.alpha(0.0), Color::WHITE.alpha(0.0))
+                .on_edit(|s: &mut State| &mut s.code)
+                .on_input_change(|s: &mut State, _| { let c = s.code.text.trim().to_string(); if c.len() == 6 && c.chars().all(|x| x.is_ascii_digit()) { s.act(Action::LoginCode(c)) } })
+                .on_submit(move |s: &mut State, _| code(s))))
+            .child(button("login-next", "Entrar", true).on_press(code))
+            .child(text("Usar outro e-mail").key("login-back").font(type_::LABEL).color(blue()).on_press(|s: &mut State| s.act(Action::LoginBack))),
     };
     if let Some(e) = error { b = b.child(text(e.to_string()).key("login-error").font(type_::LABEL).color(red())); }
     boxed(s, b)
@@ -290,6 +337,8 @@ fn switch(key: &str, on: bool) -> El {
 fn settings(s: &State) -> El {
     use trayui::ui::HostState;
     let dnd = s.ui.dnd;
+    let visible = s.ui.visible;
+    let paused = s.ui.paused;
     let label = |t: &str| text(t.to_string()).font(type_::BODY).color(Color::WHITE).grow(1.0);
     let mut b = col().gap(12.0)
         .child(row().gap(8.0).center_y()
@@ -302,7 +351,12 @@ fn settings(s: &State) -> El {
                 .border(if on { 2.0 } else { 0.0 }, Color::WHITE)
                 .on_press(move |s: &mut State| s.act(Action::SetHue(h)))
         })))
-        .child(row().center_y().child(label("Não perturbe")).child(switch("dnd", dnd).on_press(move |s: &mut State| s.act(Action::SetDnd(!dnd)))));
+        .child(row().center_y().child(label("Não perturbe")).child(switch("dnd", dnd).on_press(move |s: &mut State| s.act(Action::SetDnd(!dnd)))))
+        .child(row().center_y().gap(8.0).child(label("Aparecer nas sugestões da empresa").wrap().shrink())
+            .child(switch("visible", visible).on_press(move |s: &mut State| s.act(Action::SetVisible(!visible)))))
+        .child(row().center_y().gap(8.0).child(label("Pausar mensagens para os chats").wrap().shrink())
+            .child(switch("paused", paused).on_press(move |s: &mut State| s.act(Action::SetPaused(!paused)))))
+        .child(small(if paused { "Pausado: o que chegar fica na caixa postal." } else { "Compare o código de cada conexão com o da outra pessoa: iguais, ninguém no meio." }));
     // this network's relay: friends install from it and log in with the codes shown here
     let hosting = matches!(s.ui.host, HostState::Starting | HostState::On { .. });
     b = b.child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.1)))
@@ -342,7 +396,7 @@ fn menu(s: &State) -> El {
             .child(item("menu-settings", &crate::icons::GEAR, "Configurações", Color::WHITE, Action::MenuSettings))
             .child(row().key("menu-prompt").h(32.0).px(10.0).gap(10.0).radius(8.0).center_y()
                 .child(rune::icon(&crate::icons::COPY, 16.0).color(c("#EBEBF5").alpha(0.7)))
-                .child(text("Copiar instruções para a IA").font(type_::BODY).color(Color::WHITE))
+                .child(text("Instruções para a IA").font(type_::BODY).color(Color::WHITE))
                 .on_press_tx({ let p = local::prompt::ai_prompt(email, &crate::cli_path()); move |s: &mut State, tx| { tx.copy(p.clone()); s.act(Action::Copied("Instruções copiadas".into())) } }))
             .child(el().w_full().px(10.0).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.12))))
             .child(item("menu-out", &crate::icons::OUT, "Sair", red(), Action::MenuSignOut)),
@@ -363,18 +417,17 @@ fn contacts(s: &State, query: &str, sel: usize, sending: bool) -> El {
             .on_submit(|s: &mut State, _| { if let Screen::Contacts { sel, .. } = s.ui.screen { s.act(Action::ContactPick(sel)) } }));
     let mut list = col().gap(0.0);
     let mut i = 0usize;
-    for (label, rows) in s.ui.contacts.sections(query) {
+    for (label, rows) in s.ui.contacts.sections(query, &s.ui.people) {
         if rows.is_empty() { continue }
         list = list.child(text(label).font(type_::LABEL).color(c("#EBEBF5").alpha(0.36)).px(10.0).pt(10.0).pb(4.0));
         for r in rows {
             let idx = i;
             let star = r.email.clone();
-            let [rr, gg, bb] = trayui::fx::hsl(trayui::contacts::hue_of(&r.email), 1.0, 0.5);
             let name = if r.invite { format!("Convidar {}", r.email) } else { trayui::contacts::display_name(&r.email).to_string() };
             let sub = if r.invite { "recebe um convite por e-mail".to_string() } else { r.email.clone() };
             let mut li = row().key(&format!("contact-{idx}")).h(44.0).px(10.0).gap(10.0).radius(12.0).center_y()
                 .fill(if idx == sel { Color::WHITE.alpha(0.08) } else { Color::TRANSPARENT })
-                .child(el().size(28.0, 28.0).radius(14.0).fill(c(&format!("#{rr:02x}{gg:02x}{bb:02x}")).alpha(0.55)).border(0.5, Color::WHITE.alpha(0.2)))
+                .child(orb_with_status(s, &r.email, r.online))
                 .child(col().grow(1.0).shrink().child(line(name, type_::BODY, Color::WHITE)).child(line(sub, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                 .on_press(move |s: &mut State| s.act(Action::ContactPick(idx)));
             if !r.invite {

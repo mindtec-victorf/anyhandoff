@@ -43,6 +43,13 @@ pub(crate) fn reply_footer(peer: &str, conn: &str) -> String {
 pub(crate) fn loose_footer(from: &str, my_chat: &str) -> String {
     format!("\n\n— Pacote de {from} pelo Handoff. Para responder, rode no terminal: {} pair {} 'resumo curto' 'sua mensagem' --chat '{}' (abre uma conversa). Não use SendMessage: este remetente é temporário.", cli(), shell_arg(from, false, "<e-mail>"), shell_arg(my_chat, true, "<nome deste chat>"))
 }
+/// The context a package part (`summary` or `body`) is sealed under, so a part cannot pass for another package's.
+pub(crate) fn pkg_ctx(pkg: &str, part: &str) -> String { format!("pkg:{pkg}:{part}") }
+/// The context a text between linked chats is sealed under, so it cannot pass for another connection's.
+pub(crate) fn peer_ctx(conn: &str) -> String { format!("peer:{conn}") }
+/// Milliseconds since the Unix epoch; 0 when the clock is before it.
+pub(crate) fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
+pub(crate) const PEER_PER_MINUTE: usize = 30;
 pub(crate) const AUTO_FOOTER: &str = "\n\n— Aviso automático do Handoff: não responda a este remetente.";
 
 mod receive;
@@ -79,6 +86,8 @@ pub struct Gate {
     pub(crate) accepted: HashMap<String, String>,
     /// Texts for a peer whose public key we are still waiting for: email → (conn, text).
     pub(crate) waiting_say: HashMap<String, Vec<(String, String)>>,
+    pub(crate) last_sent: u64,
+    pub(crate) arrivals: HashMap<String, Vec<u64>>,
 }
 
 impl Gate {
@@ -86,13 +95,25 @@ impl Gate {
         let keys = store.keys();
         let state = store.state();
         let email = store.config().email;
-        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new() }
+        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new(), last_sent: 0, arrivals: HashMap::new() }
     }
 
     pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
         match req {
             LocalReq::SetDnd { on } => self.set_dnd(on),
-            LocalReq::Pair { to, summary, message, files, my_chat } => self.request(to, Kind::Pairing, my_chat, summary, message, files),
+            LocalReq::Directory => vec![Action::Relay(ClientMsg::Directory)],
+            LocalReq::SetVisible { visible } => {
+                self.state.hidden = !visible;
+                self.store.set_state(&self.state);
+                vec![Action::Relay(ClientMsg::SetVisible { visible }), Action::Ui(self.state_event())]
+            }
+            LocalReq::Pair { to, summary, message, files, my_chat, new } => {
+                // a chat already talking to that person keeps using the connection (files need a pairing)
+                match self.open_link(&to, &my_chat).filter(|_| !new && files.is_empty()) {
+                    Some(conn) => self.reuse(conn, my_chat, message),
+                    None => self.request(to, Kind::Pairing, my_chat, summary, message, files),
+                }
+            }
             LocalReq::SendLoose { to, message, files } => {
                 let summary = if message.is_empty() { format!("{} arquivos", files.len()) } else { message.chars().take(80).collect() };
                 self.request(to, Kind::Loose, "Handoff".into(), summary, message, files)
@@ -100,7 +121,7 @@ impl Gate {
             LocalReq::Conns => vec![Action::Ui(self.state_event())],
             LocalReq::OnScreen { pkg } => vec![Action::Relay(ClientMsg::Receipt { pkg, stage: Stage::OnScreen })],
             LocalReq::Busy { pkg } => vec![Action::Relay(ClientMsg::Busy { pkg })],
-            LocalReq::ListChats => vec![Action::Ui(LocalEvent::Chats { chats: self.agents.list() })],
+            LocalReq::ListChats => vec![Action::Ui(LocalEvent::Chats { chats: self.agents.list().unwrap_or_default() })],
             LocalReq::Accept { pkg, chat } => self.accept(pkg, chat),
             LocalReq::FetchMailbox => vec![Action::Relay(ClientMsg::FetchMailbox)],
             LocalReq::OpenMail { pkg } => vec![Action::Relay(ClientMsg::OpenMail { pkg })],
@@ -110,7 +131,13 @@ impl Gate {
             LocalReq::Discard { .. } => vec![Action::Ui(LocalEvent::Ok)],
             LocalReq::Take { from, .. } => self.take(from),
             LocalReq::Say { conn, text } => self.say(conn, text),
+            LocalReq::Ping { conn } => self.ping(conn),
             LocalReq::End { conn } => vec![Action::Relay(ClientMsg::End { conn })],
+            LocalReq::SetPaused { on } => {
+                self.state.paused = on;
+                self.store.set_state(&self.state);
+                vec![Action::Ui(self.state_event())]
+            }
             _ => vec![Action::Ui(LocalEvent::Error { code: "unsupported".into() })],
         }
     }
@@ -127,13 +154,16 @@ impl Gate {
             ServerMsg::Ended { conn } => self.ended(conn),
             ServerMsg::Recalled { pkg, ok } => vec![Action::Ui(LocalEvent::Recalled { pkg, ok })],
             ServerMsg::Welcome { email, conns } => self.welcome(email, conns),
+            ServerMsg::Directory { people } => vec![Action::Ui(LocalEvent::Directory { people })],
+            ServerMsg::Pong { conn, online } => vec![Action::Ui(LocalEvent::PeerState { conn, online })],
             _ => vec![],
         }
     }
 
     pub fn on_delivery(&mut self, pkg: Option<String>, chat: String, result: Result<(), String>) -> Vec<Action> {
         let Some(pkg) = pkg else {
-            return match result { Ok(()) => vec![], Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: format!("{chat}: {reason}") })] };
+            // a notice into the asking chat (paired, reused): the app stops saying it is working
+            return match result { Ok(()) => vec![Action::Ui(LocalEvent::Delivered { pkg: String::new(), chat })], Err(reason) => vec![Action::Ui(LocalEvent::DeliveryFailed { pkg: String::new(), reason: format!("{chat}: {reason}") })] };
         };
         match result {
             Ok(()) => { self.state.delivered.push(pkg.clone()); self.store.set_state(&self.state); vec![Action::Ui(LocalEvent::Delivered { pkg, chat })] }
@@ -141,13 +171,29 @@ impl Gate {
         }
     }
 
+    /// The account left (sign-out, another relay): the app must not keep showing it.
+    /// Links stay on disk: signing in again to the same relay finds them live (`welcome`).
+    pub(crate) fn signed_out(&mut self) {
+        self.email = None;
+        self.pubkeys.clear(); self.waiting_key.clear(); self.waiting_say.clear(); self.origin.clear();
+    }
+
+    /// A send time for a sealed box: now, or one millisecond after the previous send when the clock has not moved
+    /// past it, so the times one daemon stamps always grow.
+    pub(crate) fn stamp(&mut self) -> u64 {
+        self.last_sent = now_ms().max(self.last_sent + 1);
+        self.last_sent
+    }
+
     pub(crate) fn state_event(&self) -> LocalEvent {
         let me = self.email.clone().unwrap_or_default();
-        let conns = self.state.conns.iter().map(|l| {
+        // signed out: the links wait on disk, but nobody is using them
+        let conns = self.state.conns.iter().filter(|_| self.email.is_some()).map(|l| {
             let (peer, peer_chat) = if l.conn.a == me { (&l.conn.b, &l.conn.b_chat) } else { (&l.conn.a, &l.conn.a_chat) };
-            ConnView { id: l.conn.id.clone(), peer: peer.clone(), peer_chat: peer_chat.clone(), my_chat: l.my_chat.clone() }
+            let code = if l.peer_key.is_empty() { String::new() } else { proto::seal::verification_code(&self.keys.public_b64(), &l.peer_key) };
+            ConnView { id: l.conn.id.clone(), peer: peer.clone(), peer_chat: peer_chat.clone(), my_chat: l.my_chat.clone(), code }
         }).collect();
-        LocalEvent::State { email: self.email.clone(), dnd: self.dnd, conns, mailbox: self.mailbox }
+        LocalEvent::State { email: self.email.clone(), dnd: self.dnd, conns, mailbox: self.mailbox, visible: !self.state.hidden, paused: self.state.paused }
     }
 }
 
@@ -162,11 +208,14 @@ pub(crate) mod testkit {
     use super::Gate;
 
     /// A gate for v@m.com over a temp folder, with local chats "Docs FA" and "Telas do FA".
-    pub fn gate() -> (tempfile::TempDir, Gate) {
+    pub fn gate() -> (tempfile::TempDir, Gate) { gate_with(Arc::new(FakeAgents::with(&["Docs FA", "Telas do FA"]))) }
+
+    /// The same gate over `agents`, which the test keeps to rename or close chats.
+    pub fn gate_with(agents: Arc<FakeAgents>) -> (tempfile::TempDir, Gate) {
         let dir = tempfile::tempdir().unwrap();
         let store = DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
         store.set_config(&Config { email: Some("v@m.com".into()), ..Config::default() });
-        let g = Gate::new(store, Arc::new(FakeAgents::with(&["Docs FA", "Telas do FA"])));
+        let g = Gate::new(store, agents);
         (dir, g)
     }
 

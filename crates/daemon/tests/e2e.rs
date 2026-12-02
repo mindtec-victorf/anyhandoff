@@ -22,7 +22,7 @@ impl relay::auth::Mailer for Capture {
 
 struct Chats(Mutex<Vec<String>>);
 impl Agents for Chats {
-    fn list(&self) -> Vec<LocalChat> { self.0.lock().unwrap().iter().map(|n| LocalChat { name: n.clone(), session_id: n.clone(), busy: false, app: false }).collect() }
+    fn list(&self) -> Option<Vec<LocalChat>> { Some(self.0.lock().unwrap().iter().map(|n| LocalChat { name: n.clone(), session_id: n.clone(), busy: false, app: false }).collect()) }
 }
 
 #[derive(Default)]
@@ -100,7 +100,7 @@ async fn two_daemons_pair_and_their_chats_talk() {
 
     let file = dv.path().join("tela-listagem.png");
     std::fs::write(&file, [9u8, 9, 9]).unwrap();
-    send(&mut v, LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files: vec![file.display().to_string()], my_chat: "Docs FA".into() }).await;
+    send(&mut v, LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files: vec![file.display().to_string()], my_chat: "Docs FA".into(), new: false }).await;
 
     let pkg = wait(&mut c, |e| match e { LocalEvent::Incoming { pkg, summary, files: 1, .. } if summary == "Vamos colaborar" => Some(pkg.clone()), _ => None }).await;
     send(&mut c, LocalReq::OnScreen { pkg: pkg.clone() }).await;

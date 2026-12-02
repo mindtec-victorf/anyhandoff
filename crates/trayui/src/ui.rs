@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use local::{ConnView, LocalChat, LocalEvent, LocalReq, MailView};
-use proto::msg::{FailReason, Kind, PairState};
+use proto::msg::{FailReason, Kind, PairState, Person};
 
 use crate::contacts::{Contacts, valid_email};
 
@@ -47,15 +47,22 @@ pub enum Screen {
     /// browses (from the menu) and a pick starts a send to them. `sel` is the highlighted row.
     Contacts { query: String, sel: usize, draft: Option<Draft> },
     Pill { text: String, until: f64 },
+    /// Something takes a few seconds (a delivery into a chat): three dots and what it is, until it
+    /// lands (then a pill) or `until` passes.
+    Working { text: String, until: f64 },
     Disconnected,
+    /// Relays that answered on the network: the person picks the one to use.
+    FoundRelays { urls: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     SetHost(bool), HostUp(String), HostFailed(String), Copied(String), Discard, KeepInMailbox,
     TrayClick, TrayRightClick, MenuContacts, SendTo(String), ChooseContact, ContactQuery(String), ContactMove(i32), ContactPick(usize), Back, DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
-    MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
+    MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), LoginBack, SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
+    /// "Procurar o Handoff na rede"; its answer: the relays found (none: ask for the invite).
+    FindRelays, RelaysFound(Vec<String>), UseRelay(String), SetVisible(bool), SetPaused(bool),
 }
 
 /// What the asking side reads when its pairing ends.
@@ -81,7 +88,7 @@ pub fn fail_text(screen: &Screen) -> Option<(String, String)> {
         FailReason::Busy => (format!("{n} está ocupado"), "Ele está em outra conversa".to_string()),
         FailReason::Dnd => (format!("{n} está ocupado"), "Em não perturbe".to_string()),
         FailReason::NotShown => (format!("Não chegou à tela de {n}"), "O app recebeu, mas não exibiu em 10 s".to_string()),
-        FailReason::NoAnswer => (format!("{n} não respondeu"), "O pedido ficou 30 s na tela".to_string()),
+        FailReason::NoAnswer => (format!("{n} não respondeu"), "Ficou 2 min na tela; está na caixa postal dele".to_string()),
         FailReason::Limit => ("Limite de 3 conexões".to_string(), "Encerre uma para parear".to_string()),
     };
     Some((t, l))
@@ -98,8 +105,17 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
     }
 }
 
+/// Whether the box takes the keyboard when it shows. What arrives on its own (a pill, the dots,
+/// a request, a call's outcome) never does: the person may be typing elsewhere (Alice, 18/11).
+pub fn wants_focus(screen: &Screen) -> bool {
+    !matches!(screen, Screen::Hidden | Screen::Pill { .. } | Screen::Working { .. } | Screen::Incoming { .. } | Screen::Calling { .. } | Screen::Disconnected | Screen::PinHint)
+}
+
 /// How a chat reads in the list: its name and where it lives.
 pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.app { "app" } else { "terminal" }) }
+
+/// How long the box says it is working before giving up on hearing back.
+const WORK_SECS: f64 = 60.0;
 
 /// A tray click this soon after a blur is the same gesture that blurred the box.
 const BLUR_CLICK_SECS: f64 = 0.35;
@@ -112,6 +128,19 @@ pub fn ago(at_ms: u64, now_ms: u64) -> String {
 
 /// The five colours, as the prototype offers them.
 pub const HUES: [(f32, &str); 5] = [(211.0, "Azul"), (145.0, "Verde"), (265.0, "Roxo"), (28.0, "Laranja"), (330.0, "Rosa")];
+
+/// What a login error tells the person to do, in Portuguese: the relay's `wrong_code`, `expired`,
+/// `too_many_attempts`, `not_allowed` and `too_soon` become instructions; any other error reads "Não deu certo: <error>".
+pub fn login_error_text(code: &str) -> String {
+    let known = [
+        ("wrong_code", "Código errado. Confira e tente de novo."),
+        ("expired", "O código venceu. Volte e peça outro."),
+        ("too_many_attempts", "Muitas tentativas. Volte e peça outro código."),
+        ("not_allowed", "Este e-mail não está liberado neste Handoff. Fale com quem hospeda."),
+        ("too_soon", "Espere 30 s antes de pedir outro código."),
+    ];
+    known.iter().find(|(k, _)| code.contains(&format!("\"{k}\""))).map_or_else(|| format!("Não deu certo: {code}"), |(_, t)| t.to_string())
+}
 
 pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça para rodar `handoff take`" }
 
@@ -135,11 +164,18 @@ pub struct Ui {
     queue: VecDeque<Request>,
     /// Who the loose send in flight goes to, until the daemon answers.
     sending: Option<String>,
+    /// Colleagues online in the same company, as the relay last listed them.
+    pub people: Vec<Person>,
+    /// Whether this PC shows up in its colleagues' list ("Aparecer nas sugestões da empresa").
+    pub visible: bool,
+    pub paused: bool,
+    /// The app should look for relays on the network (it runs the search, then `RelaysFound`).
+    pub scan: bool,
 }
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None, people: vec![], visible: true, paused: false, scan: false }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -184,19 +220,28 @@ impl Ui {
 
     pub fn on_event(&mut self, ev: LocalEvent, now: f64) -> Vec<LocalReq> {
         match ev {
-            LocalEvent::State { email, dnd, conns, mailbox } => {
+            LocalEvent::State { email, dnd, conns, mailbox, visible, paused } => {
                 let signed_in = email.clone().filter(|_| matches!(self.screen, Screen::Login { .. }));
-                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox;
+                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox; self.visible = visible; self.paused = paused;
                 if let Some(e) = signed_in { self.pill(format!("Entrou como {e}"), now); }
                 vec![]
             }
             LocalEvent::Mailbox { items } => { self.mailbox_count = items.len(); self.mailbox = items; vec![] }
             LocalEvent::CodeSent => { if let Screen::Login { step, error, .. } = &mut self.screen { *step = LoginStep::Code; *error = None; } vec![] }
-            LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(format!("Não deu certo: {code}")); } vec![] }
+            // the relay never answered (an HTTP answer starts "request_code:"): look for one nearby
+            LocalEvent::LoginError { code } if matches!(self.screen, Screen::Login { step: LoginStep::Email, .. }) && !code.starts_with("request_code:") => {
+                self.act(Action::FindRelays, now)
+            }
+            LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(login_error_text(&code)); } vec![] }
+            LocalEvent::Directory { people } => { self.people = people; vec![] }
             LocalEvent::Pairing { pkg, peer: Some(peer), state } => {
                 if self.busy_with_request() { return vec![]; }
                 // a failed call waits for the person's choice (discard or mailbox, spec §12)
                 match pairing_text(&peer, &state).filter(|_| !matches!(state, PairState::Failed { .. })) {
+                    // paired: the asking chat is told by a courier, which takes seconds
+                    Some(_) if matches!(state, PairState::Paired { .. }) => {
+                        self.screen = Screen::Working { text: format!("Pareado com {} · avisando o seu chat…", crate::contacts::display_name(&peer)), until: now + WORK_SECS };
+                    }
                     Some(text) => self.pill(text, now),
                     None => self.screen = Screen::Calling { pkg, peer, state },
                 }
@@ -231,6 +276,7 @@ impl Ui {
                 if let Some(n) = self.sending.take() { self.note(if to_mailbox { format!("Ficou na caixa postal de {n}") } else { format!("Enviado para {n}") }, now); }
                 vec![]
             }
+            LocalEvent::DeliveryFailed { reason, .. } => { self.note(format!("Não entregou: {reason}"), now); vec![] }
             LocalEvent::Error { code } => { self.sending = None; self.note(format!("Não foi: {code}"), now); vec![] }
             _ => vec![],
         }
@@ -249,8 +295,10 @@ impl Ui {
                 if deadline.is_some_and(|d| now > d) { return vec![]; }
                 let Some(chat) = chats.get(i).map(|c| c.name.clone()) else { return vec![] };
                 let pkg = req.pkg.clone();
-                let mut out = vec![LocalReq::Accept { pkg, chat }];
+                let mut out = vec![LocalReq::Accept { pkg, chat: chat.clone() }];
                 out.extend(self.next(now));
+                // the courier takes seconds to reach the chat: say so while it works
+                if matches!(self.screen, Screen::Hidden) { self.screen = Screen::Working { text: format!("Entregando em {chat}…"), until: now + WORK_SECS } }
                 out
             }
             Action::TrayRightClick => {
@@ -258,7 +306,11 @@ impl Ui {
                 self.screen = if matches!(self.screen, Screen::Menu) { Screen::Hidden } else { Screen::Menu };
                 vec![]
             }
-            Action::MenuContacts => { if !self.busy_with_request() { self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: None } } vec![] }
+            Action::MenuContacts => {
+                if self.busy_with_request() { return vec![] }
+                self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: None };
+                vec![LocalReq::Directory]
+            }
             // step two of a send: who it goes to (straight out when the recipient is already known)
             Action::ChooseContact => {
                 let Screen::Compose { files, note, to, error } = &mut self.screen else { return vec![] };
@@ -266,19 +318,19 @@ impl Ui {
                 if !to.trim().is_empty() { return self.act(Action::Send, now) }
                 let draft = Draft { files: files.clone(), note: note.clone() };
                 self.screen = Screen::Contacts { query: String::new(), sel: 0, draft: Some(draft) };
-                vec![]
+                vec![LocalReq::Directory]
             }
             Action::ContactQuery(q) => { if let Screen::Contacts { query, sel, .. } = &mut self.screen { *query = q; *sel = 0; } vec![] }
             Action::ContactMove(d) => {
                 let Screen::Contacts { query, sel, .. } = &self.screen else { return vec![] };
-                let n = self.contacts.flat(query).len();
+                let n = self.contacts.flat(query, &self.people).len();
                 let to = (*sel as i64 + d as i64).clamp(0, n.saturating_sub(1) as i64) as usize;
                 if let Screen::Contacts { sel, .. } = &mut self.screen { *sel = to }
                 vec![]
             }
             Action::ContactPick(i) => {
                 let Screen::Contacts { query, draft, .. } = &self.screen else { return vec![] };
-                let Some(row) = self.contacts.flat(query).into_iter().nth(i) else { return vec![] };
+                let Some(row) = self.contacts.flat(query, &self.people).into_iter().nth(i) else { return vec![] };
                 match draft.clone() {
                     Some(d) => self.send_to(row.email, d.files, d.note, now),
                     None => { self.compose_screen(row.email); vec![] }
@@ -288,6 +340,7 @@ impl Ui {
                 self.screen = match std::mem::replace(&mut self.screen, Screen::Hidden) {
                     Screen::Contacts { draft: Some(d), .. } => Screen::Compose { files: d.files, note: d.note, to: String::new(), error: None },
                     Screen::Contacts { .. } => Screen::Hidden,
+                    Screen::FoundRelays { .. } => Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: None },
                     other => other,
                 };
                 vec![]
@@ -353,6 +406,10 @@ impl Ui {
                 *code = c.clone(); *error = None;
                 vec![LocalReq::Code { email: email.clone(), code: c }]
             }
+            Action::LoginBack => {
+                if let Screen::Login { step, code, error, .. } = &mut self.screen { *step = LoginStep::Email; code.clear(); *error = None; }
+                vec![]
+            }
             Action::MenuSettings => { if !self.busy_with_request() { self.screen = Screen::Settings; } vec![] }
             Action::SetDnd(on) => { self.dnd = on; vec![LocalReq::SetDnd { on }] }
             Action::MenuSignOut => { self.email = None; self.note("Você saiu", now); vec![LocalReq::Logout] }
@@ -372,6 +429,19 @@ impl Ui {
                 self.send_to(to, files, note, now)
             }
             Action::Close => { if !self.busy_with_request() { self.screen = Screen::Hidden; } vec![] }
+            Action::FindRelays => {
+                self.scan = true;
+                self.screen = Screen::Working { text: "Procurando o Handoff na rede…".into(), until: now + WORK_SECS };
+                vec![]
+            }
+            Action::RelaysFound(urls) if urls.is_empty() => {
+                self.screen = Screen::Login { step: LoginStep::Email, email: String::new(), code: String::new(), error: Some("Peça o convite a quem hospeda o Handoff".into()) };
+                vec![]
+            }
+            Action::RelaysFound(urls) => { self.screen = Screen::FoundRelays { urls }; vec![] }
+            Action::UseRelay(url) => { self.login_screen(); vec![LocalReq::SetRelay { url }] }
+            Action::SetVisible(on) => { self.visible = on; vec![LocalReq::SetVisible { visible: on }] }
+            Action::SetPaused(on) => { self.paused = on; vec![LocalReq::SetPaused { on }] }
         }
     }
 
@@ -392,7 +462,7 @@ impl Ui {
     pub fn tick(&mut self, now: f64) -> Vec<LocalReq> {
         match &self.screen {
             Screen::Incoming { deadline: Some(d), .. } | Screen::PickChat { deadline: Some(d), .. } if now > *d => { self.pill("O tempo acabou", now); vec![] }
-            Screen::Pill { until, .. } if now > *until => self.next(now),
+            Screen::Pill { until, .. } | Screen::Working { until, .. } if now > *until => self.next(now),
             _ => vec![],
         }
     }
@@ -413,7 +483,7 @@ mod tests {
     fn online() -> Ui {
         let mut u = Ui::new(Contacts::default());
         u.connected(true);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false }, 0.0);
         u
     }
     fn is_accept(r: &LocalReq) -> bool { matches!(r, LocalReq::Accept { .. }) }
@@ -501,12 +571,12 @@ mod tests {
         let mut u = Ui::new(Contacts::default());
         assert_eq!(u.tray(), TrayState::Out);
         u.connected(true);
-        let conn = local::ConnView { id: "k".into(), peer: "v@m.com".into(), peer_chat: "x".into(), my_chat: "y".into() };
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn.clone()], mailbox: 2 }, 0.0);
+        let conn = local::ConnView { id: "k".into(), peer: "v@m.com".into(), peer_chat: "x".into(), my_chat: "y".into(), code: String::new() };
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn.clone()], mailbox: 2, visible: true, paused: false }, 0.0);
         assert_eq!(u.tray(), TrayState::Mail);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn], mailbox: 0 }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn], mailbox: 0, visible: true, paused: false }, 0.0);
         assert_eq!(u.tray(), TrayState::Live);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false }, 0.0);
         assert_eq!(u.tray(), TrayState::Idle);
     }
 
@@ -549,8 +619,8 @@ mod tests {
         assert!(matches!(&u.screen, Screen::Calling { peer, .. } if peer == "c@m.com"));
         let conn = proto::msg::Conn { id: "k".into(), a: "c@m.com".into(), a_chat: "x".into(), b: "v@m.com".into(), b_chat: "y".into() };
         u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("c@m.com".into()), state: PairState::Paired { conn } }, 5.0);
-        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Pareado com c@m.com"));
-        u.tick(7.6);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text.starts_with("Pareado com c")));
+        u.tick(66.0);
         assert!(matches!(u.screen, Screen::Hidden));
     }
 
@@ -564,6 +634,26 @@ mod tests {
     }
 
     #[test]
+    fn the_code_step_can_go_back_to_the_email() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        u.act(Action::LoginEmail("c@m.com".into()), 1.1);
+        u.on_event(LocalEvent::CodeSent, 1.2);
+        assert_eq!(u.act(Action::LoginBack, 1.3), vec![]);
+        assert!(matches!(&u.screen, Screen::Login { step: LoginStep::Email, email, error: None, .. } if email == "c@m.com"));
+    }
+
+    #[test]
+    fn login_errors_read_as_what_to_do() {
+        assert_eq!(login_error_text(r#"verify: 401 Unauthorized {"error":"wrong_code"}"#), "Código errado. Confira e tente de novo.");
+        assert_eq!(login_error_text(r#"verify: 401 Unauthorized {"error":"expired"}"#), "O código venceu. Volte e peça outro.");
+        assert!(login_error_text(r#"request_code: 403 Forbidden {"error":"not_allowed"}"#).contains("não está liberado"));
+        assert!(login_error_text(r#"request_code: 429 Too Many Requests {"error":"too_soon"}"#).contains("Espere"));
+        assert_eq!(login_error_text("o relay não respondeu em 15 s"), "Não deu certo: o relay não respondeu em 15 s");
+    }
+
+    #[test]
     fn login_goes_email_code_signed_in() {
         let mut u = Ui::new(Contacts::default());
         u.connected(true);
@@ -573,7 +663,7 @@ mod tests {
         assert!(matches!(u.screen, Screen::Login { step: LoginStep::Code, .. }));
         assert_eq!(u.act(Action::LoginCode("12345".into()), 1.3), vec![], "five digits is not a code");
         assert_eq!(u.act(Action::LoginCode("123456".into()), 1.4), vec![LocalReq::Code { email: "c@m.com".into(), code: "123456".into() }]);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 1.5);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false }, 1.5);
         assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Entrou como c@m.com"));
     }
 
@@ -772,7 +862,7 @@ mod tests {
         let mut u = with_contacts();
         u.act(Action::MenuNewSend, 1.0);
         u.act(Action::Note("veja".into()), 1.1);
-        assert_eq!(u.act(Action::ChooseContact, 1.2), vec![]);
+        assert_eq!(u.act(Action::ChooseContact, 1.2), vec![LocalReq::Directory]);
         assert!(matches!(&u.screen, Screen::Contacts { draft: Some(d), .. } if d.note == "veja"));
         // the list shows Recentes: bob (latest) then ana
         let out = u.act(Action::ContactPick(0), 1.3);
@@ -905,5 +995,127 @@ mod tests {
         assert!(!u.thinking(11.0));
         u.act(Action::Ignore, 11.1);
         assert!(!u.thinking(11.2));
+    }
+
+    #[test]
+    fn accepting_shows_work_until_the_chat_has_it() {
+        let mut u = online();
+        u.on_event(incoming("p1", Kind::Loose), 1.0);
+        u.act(Action::Accept, 2.0);
+        u.on_event(chats(&["Docs FA"]), 2.1);
+        u.act(Action::Pick(0), 2.2);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text == "Entregando em Docs FA…"), "{:?}", u.screen);
+        u.on_event(LocalEvent::Delivered { pkg: "p1".into(), chat: "Docs FA".into() }, 9.0);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Entregue em Docs FA"));
+    }
+
+    #[test]
+    fn the_asker_sees_work_while_its_chat_is_told() {
+        let mut u = online();
+        let conn = proto::msg::Conn { id: "k".into(), a: "v@m.com".into(), a_chat: "x".into(), b: "bob@m.com".into(), b_chat: "y".into() };
+        u.on_event(LocalEvent::Pairing { pkg: "q".into(), peer: Some("bob@m.com".into()), state: PairState::Paired { conn } }, 1.0);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text == "Pareado com bob · avisando o seu chat…"), "{:?}", u.screen);
+        assert!(u.tray() != TrayState::Out);
+        u.tick(62.0);
+        assert!(matches!(u.screen, Screen::Hidden), "gives up after 60 s");
+    }
+
+    fn person(e: &str) -> proto::msg::Person { proto::msg::Person { email: e.into(), status: proto::msg::Status::Available } }
+
+    #[test]
+    fn found_relays_let_the_person_choose() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::RelaysFound(vec!["http://192.168.0.2:8787".into(), "http://192.168.0.9:8787".into()]), 1.0);
+        assert!(matches!(&u.screen, Screen::FoundRelays { urls } if urls.len() == 2));
+        assert_eq!(u.act(Action::UseRelay("http://192.168.0.9:8787".into()), 1.1), vec![LocalReq::SetRelay { url: "http://192.168.0.9:8787".into() }]);
+        assert!(matches!(u.screen, Screen::Login { .. }));
+    }
+
+    #[test]
+    fn nothing_found_points_to_the_invite() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::RelaysFound(vec![]), 1.0);
+        assert!(matches!(&u.screen, Screen::Login { error: Some(e), .. } if e == "Peça o convite a quem hospeda o Handoff"), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn colleagues_appear_under_your_company() {
+        let mut u = with_contacts();
+        u.on_event(LocalEvent::Directory { people: vec![person("ana@m.com"), person("bia@m.com")] }, 1.0);
+        let s = u.contacts.sections("", &u.people);
+        let company = s.iter().find(|x| x.0 == "Da sua empresa").expect("section");
+        // ana is already in Recentes: she is not repeated
+        assert_eq!(company.1.iter().map(|r| r.email.as_str()).collect::<Vec<_>>(), ["bia@m.com"]);
+        assert!(company.1[0].online.is_some());
+    }
+
+    #[test]
+    fn opening_contacts_asks_for_the_directory() {
+        let mut u = with_contacts();
+        assert_eq!(u.act(Action::MenuContacts, 1.0), vec![LocalReq::Directory]);
+        u.act(Action::MenuNewSend, 1.1);
+        u.act(Action::Note("oi".into()), 1.2);
+        assert_eq!(u.act(Action::ChooseContact, 1.3), vec![LocalReq::Directory]);
+    }
+
+    #[test]
+    fn showing_up_for_colleagues_is_a_switch() {
+        let mut u = online();
+        assert!(u.visible);
+        assert_eq!(u.act(Action::SetVisible(false), 1.0), vec![LocalReq::SetVisible { visible: false }]);
+        assert!(!u.visible);
+        assert_eq!(u.act(Action::SetPaused(true), 1.0), vec![LocalReq::SetPaused { on: true }]);
+        assert!(u.paused);
+    }
+
+    #[test]
+    fn an_unreachable_relay_starts_the_search() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        u.act(Action::LoginEmail("a@m.com".into()), 1.1);
+        u.on_event(LocalEvent::LoginError { code: "error sending request".into() }, 1.2);
+        assert!(u.scan);
+        assert!(matches!(&u.screen, Screen::Working { text, .. } if text.contains("Procurando")));
+        // the relay answered with a refusal: that is said, not searched
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        u.on_event(LocalEvent::LoginError { code: "request_code: 429".into() }, 1.2);
+        assert!(!u.scan);
+    }
+
+    #[test]
+    fn a_failed_delivery_is_said() {
+        let mut u = online();
+        u.on_event(LocalEvent::Incoming { pkg: "p1".into(), from: "c@m.com".into(), from_chat: "Telas".into(), kind: Kind::Pairing, summary: "s".into(), files: 0, from_mailbox: false }, 0.0);
+        u.act(Action::Accept, 1.0);
+        u.on_event(LocalEvent::Chats { chats: vec![LocalChat { name: "Docs".into(), session_id: "a".into(), busy: false, app: true }] }, 1.1);
+        u.act(Action::Pick(0), 1.2);
+        assert!(matches!(u.screen, Screen::Working { .. }));
+        u.on_event(LocalEvent::DeliveryFailed { pkg: "p1".into(), reason: "o chat fechou".into() }, 2.0);
+        assert!(matches!(&u.screen, Screen::Pill { text, .. } if text.contains("Não entregou") && text.contains("o chat fechou")), "{:?}", u.screen);
+    }
+
+    #[test]
+    fn no_answer_says_two_minutes_and_the_mailbox() {
+        let s = Screen::Calling { pkg: "q".into(), peer: "bob@m.com".into(), state: PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: true } };
+        assert_eq!(fail_text(&s), Some(("bob não respondeu".into(), "Ficou 2 min na tela; está na caixa postal dele".into())));
+    }
+
+    #[test]
+    fn what_arrives_on_its_own_never_takes_the_keyboard() {
+        let mut u = online();
+        // the person may be typing elsewhere: a pill, the dots or a request show without focus
+        u.pill("Entregue em Docs", 1.0);
+        assert!(!wants_focus(&u.screen));
+        u.on_event(LocalEvent::Incoming { pkg: "p1".into(), from: "c@m.com".into(), from_chat: "T".into(), kind: Kind::Pairing, summary: "s".into(), files: 0, from_mailbox: false }, 2.0);
+        assert!(!wants_focus(&u.screen));
+        // what the person opened takes it: typing and click-elsewhere-closes need it
+        u.act(Action::Accept, 3.0);
+        assert!(wants_focus(&u.screen), "the chat list has a search field");
+        for s in [Screen::Menu, Screen::Settings, Screen::Panel { tab: Tab::Conns }, Screen::Contacts { query: String::new(), sel: 0, draft: None }] { assert!(wants_focus(&s), "{s:?}") }
     }
 }

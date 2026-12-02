@@ -1,39 +1,94 @@
 # Handoff: instalador de uma linha. Quem hospeda o relay passa o convite:
 #   irm {{RELAY}}/install | iex
-# its own scope: nothing it sets stays in the friend's PowerShell session
+# Cada passo imprime uma linha OK, FEITO, PESSOA ou ERRO; a última é RESULTADO PRONTO ou RESULTADO PENDENTE.
+# Com PESSOA, repasse o pedido à pessoa e rode o convite de novo depois.
 & {
   $ErrorActionPreference = "Stop"
-  # Windows PowerShell 5.1 crawls while it draws the download progress bar
   $ProgressPreference = "SilentlyContinue"
   $relay = "{{RELAY}}"
   $dir = Join-Path $env:LOCALAPPDATA "Handoff"
-  Write-Host "Instalando o Handoff a partir de $relay ..."
-  # a version already running would lock its files
-  Get-Process handoff-tray, handoffd, handoff-mcp, relay -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Milliseconds 800
-  New-Item -ItemType Directory -Force $dir | Out-Null
-  foreach ($f in "handoffd.exe", "handoff.exe", "handoff-mcp.exe", "handoff-tray.exe", "relay.exe") {
-    Write-Host "  baixando $f"
-    Invoke-WebRequest -UseBasicParsing "$relay/download/$f" -OutFile (Join-Path $dir $f)
+  $estado = @{ pendente = 0 }
+  function Linha($tipo, $passo, $texto) {
+    Write-Host "$tipo ${passo}: $texto"
+    if ($tipo -in "PESSOA", "ERRO") { $estado.pendente++ }
   }
-  [Environment]::SetEnvironmentVariable("HANDOFF_RELAY", $relay, "User")
-  $env:HANDOFF_RELAY = $relay
-  # `handoff` from any new terminal: the AI instructions call it by name
-  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-  if (-not (($userPath -split ";") -contains $dir)) { [Environment]::SetEnvironmentVariable("Path", ($userPath.TrimEnd(";") + ";" + $dir), "User") }
-  $claude = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
-  if (Test-Path $claude) { [Environment]::SetEnvironmentVariable("HANDOFF_CLAUDE", $claude, "User"); $env:HANDOFF_CLAUDE = $claude }
-  # one shortcut in the Start menu and one in Startup, replaced on every install
-  $shell = New-Object -ComObject WScript.Shell
-  foreach ($folder in [Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("Startup")) {
-    $lnk = $shell.CreateShortcut((Join-Path $folder "Handoff.lnk"))
-    $lnk.TargetPath = Join-Path $dir "handoff-tray.exe"
-    $lnk.WorkingDirectory = $dir
-    $lnk.Save()
+  function Fim {
+    if ($estado.pendente -eq 0) { Write-Host "RESULTADO PRONTO"; $global:LASTEXITCODE = 0 }
+    else { Write-Host "RESULTADO PENDENTE"; $global:LASTEXITCODE = 1 }
   }
-  Start-Process (Join-Path $dir "handoff-tray.exe") -WorkingDirectory $dir
-  Write-Host "Pronto! A bolinha do Handoff está na bandeja, perto do relógio."
-  if (-not (Test-Path $claude)) {
-    Write-Host "Falta o Claude Code no terminal. Rode:  irm https://claude.ai/install.ps1 | iex  e entre na sua conta uma vez." -ForegroundColor Yellow
+  try {
+    $sac = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+    if ($sac -in 1, 2) {
+      Linha PESSOA "controle inteligente" "o Controle Inteligente de Aplicativos está ligado e bloqueia o Handoff, que ainda não tem assinatura digital. Peça à pessoa para abrir Segurança do Windows > Controle de aplicativos e do navegador > Configurações do Controle Inteligente de Aplicativos e escolher Desativado, avisando que religar só reinstalando o Windows. Depois rode o convite de novo."
+      Fim
+      return
+    }
+    Linha OK "controle inteligente" "desligado"
+
+    $running = { Get-Process handoff-tray, handoffd, handoff-mcp, relay -ErrorAction SilentlyContinue }
+    & $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20 -and (& $running); $i++) { Start-Sleep -Milliseconds 250 }
+    if (& $running) {
+      Linha PESSOA programas "Feche o Handoff antes de instalar: $((& $running).Name -join ', ') ainda está aberto, talvez como administrador. Depois rode o convite de novo."
+      Fim
+      return
+    }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    foreach ($f in "handoffd.exe", "handoff.exe", "handoff-mcp.exe", "handoff-tray.exe", "relay.exe") {
+      Invoke-WebRequest -UseBasicParsing "$relay/download/$f" -OutFile (Join-Path $dir $f)
+    }
+    $probe = Join-Path $dir "handoff.exe"
+    try {
+      $p = Start-Process $probe -ArgumentList "help" -WindowStyle Hidden -PassThru
+      $null = $p.Handle
+      $p.WaitForExit(15000) | Out-Null
+    } catch {
+      Get-ChildItem $dir -Filter *.exe | Remove-Item -Force -ErrorAction SilentlyContinue
+      Linha PESSOA "controle inteligente" "o Windows bloqueou o handoff.exe (Controle Inteligente de Aplicativos ou antivírus): $($_.Exception.Message). O instalador não criou atalhos nem mexeu no PATH."
+      Fim
+      return
+    }
+    if ($p.ExitCode -eq -1073741515) {
+      Linha ERRO programas "falta uma DLL do Windows (handoff.exe saiu com 0xC0000135); peça a versão com CRT estática a quem hospeda o relay"
+      Fim
+      return
+    }
+    Linha FEITO programas "5 programas em $dir"
+
+    $claude = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
+    if (Test-Path $claude) { Linha OK "claude code" $claude }
+    else {
+      try { powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://claude.ai/install.ps1 | iex" *> $null } catch {}
+      if (Test-Path $claude) { Linha FEITO "claude code" "instalado em $claude" }
+      else { Linha ERRO "claude code" "a instalação não criou $claude; rode irm https://claude.ai/install.ps1 | iex para ver o erro" }
+    }
+    if (Test-Path $claude) { [Environment]::SetEnvironmentVariable("HANDOFF_CLAUDE", $claude, "User"); $env:HANDOFF_CLAUDE = $claude }
+
+    [Environment]::SetEnvironmentVariable("HANDOFF_RELAY", $relay, "User")
+    $env:HANDOFF_RELAY = $relay
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not (($userPath -split ";") -contains $dir)) { [Environment]::SetEnvironmentVariable("Path", ($userPath.TrimEnd(";") + ";" + $dir), "User") }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($folder in [Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("Startup")) {
+      $lnk = $shell.CreateShortcut((Join-Path $folder "Handoff.lnk"))
+      $lnk.TargetPath = Join-Path $dir "handoff-tray.exe"
+      $lnk.WorkingDirectory = $dir
+      $lnk.Save()
+    }
+    Start-Process (Join-Path $dir "handoff-tray.exe") -WorkingDirectory $dir
+    for ($i = 0; $i -lt 30; $i++) {
+      $c = New-Object Net.Sockets.TcpClient
+      try { $c.Connect("127.0.0.1", 8788); $c.Close(); break } catch { Start-Sleep -Milliseconds 500 }
+    }
+    Linha FEITO "atalhos e bandeja" "handoff no PATH, atalhos no Iniciar e na inicialização, bandeja aberta"
+
+    foreach ($l in (& $probe doctor)) {
+      Write-Host $l
+      if ("$l" -match '^(PESSOA|ERRO) ') { $estado.pendente++ }
+    }
+    if ($estado.pendente -eq 0) { & $probe prompt | Write-Host }
+  } catch {
+    Linha ERRO instalador $_.Exception.Message
   }
+  Fim
 }

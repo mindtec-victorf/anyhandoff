@@ -13,7 +13,7 @@ fn reason_pt(r: FailReason) -> &'static str {
         FailReason::Busy => "está ocupado",
         FailReason::Dnd => "está em não perturbe — ficou na caixa postal",
         FailReason::NotShown => "o pedido não chegou à tela dele",
-        FailReason::NoAnswer => "não respondeu em 30 s",
+        FailReason::NoAnswer => "não respondeu em 2 min",
         FailReason::Limit => "limite de 3 conexões atingido",
     }
 }
@@ -57,7 +57,9 @@ impl Gate {
 
     fn seal_and_send(&mut self, o: Outgoing, key: &str) -> Vec<Action> {
         let body = serde_json::to_vec(&o.body).expect("package body json");
-        let (Ok(summary), Ok(body)) = (seal(key, o.summary.as_bytes()), seal(key, &body)) else {
+        let at = self.stamp();
+        let sealed = (seal(&self.keys, key, &super::pkg_ctx(&o.pkg, "summary"), at, o.summary.as_bytes()), seal(&self.keys, key, &super::pkg_ctx(&o.pkg, "body"), at, &body));
+        let (Ok(summary), Ok(body)) = sealed else {
             self.origin.remove(&o.pkg);
             return vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })];
         };
@@ -93,18 +95,25 @@ impl Gate {
         out
     }
 
+    /// A pairing's progress, shown in the app; once paired, both sides keep the link, the asker trusting the key it
+    /// sealed the request to and the accepter the key that sealed the request, and the asking chat hears the outcome.
     pub(crate) fn pairing_update(&mut self, pkg: String, state: PairState) -> Vec<Action> {
         let peer = self.origin.get(&pkg).map(|(_, p)| p.clone());
         let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), peer, state: state.clone() })];
         let final_text = match &state {
             PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, rode no terminal: {} say {} 'sua mensagem'.", conn.b, conn.b_chat, super::cli(), super::conn_arg(&conn.id))),
-            PairState::Failed { reason, .. } => self.origin.get(&pkg).map(|(_, peer)| format!("O pareamento com {peer} não aconteceu: {}.", reason_pt(*reason))),
+            PairState::Failed { reason, in_mailbox } => self.origin.get(&pkg).map(|(_, peer)| {
+                let parked = if *in_mailbox && *reason != FailReason::Dnd { " — ficou na caixa postal; a pessoa abre quando voltar" } else { "" };
+                format!("O pareamento com {peer} não aconteceu: {}{parked}.", reason_pt(*reason))
+            }),
             _ => None,
         };
         if let PairState::Paired { conn } = &state {
             // either side of the pairing keeps the link: the asker under its asking chat, the accepter under its chosen chat
             let mine = self.origin.get(&pkg).map(|(c, _)| c.clone()).or_else(|| self.accepted.get(&pkg).cloned());
-            if let Some(my_chat) = mine { self.link(conn.clone(), my_chat); out.push(Action::Ui(self.state_event())); }
+            let key = self.received.get(&pkg).map(|r| r.key.clone())
+                .or_else(|| self.origin.get(&pkg).and_then(|(_, peer)| self.pubkeys.get(peer).cloned())).unwrap_or_default();
+            if let Some(my_chat) = mine { self.link(conn.clone(), my_chat, key); out.push(Action::Ui(self.state_event())); }
             if let Some(chat) = self.accepted.remove(&pkg) { out.extend(self.deliver_received(&pkg, &chat, Some(conn))); }
         }
         if let (Some(text), Some((chat, _))) = (final_text, self.origin.get(&pkg).cloned()) {
@@ -126,7 +135,7 @@ mod tests {
     use crate::gate::{Action, Gate};
 
     fn pair(files: Vec<String>) -> LocalReq {
-        LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files, my_chat: "Docs FA".into() }
+        LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files, my_chat: "Docs FA".into(), new: false }
     }
     fn sent(out: &[Action]) -> Option<&ClientMsg> {
         out.iter().find_map(|a| match a { Action::Relay(m @ ClientMsg::Send { .. }) => Some(m), _ => None })
@@ -143,9 +152,10 @@ mod tests {
         assert!(out.contains(&Action::Relay(ClientMsg::PubkeyOf { email: "c@m.com".into() })));
         assert!(sent(&out).is_none());
         let out = with_key(&mut g, &dest);
-        let Some(ClientMsg::Send { kind, from_chat, summary, .. }) = sent(&out) else { panic!("{out:?}") };
+        let Some(ClientMsg::Send { pkg, kind, from_chat, summary, .. }) = sent(&out) else { panic!("{out:?}") };
         assert_eq!((*kind, from_chat.as_str()), (Kind::Pairing, "Docs FA"));
-        assert_eq!(open(&dest, summary).unwrap(), b"Vamos colaborar");
+        let opened = open(&dest, summary, &format!("pkg:{pkg}:summary")).unwrap();
+        assert_eq!((opened.data.as_slice(), opened.from), (b"Vamos colaborar".as_slice(), g.keys.public_b64()));
     }
 
     #[test]
@@ -171,8 +181,8 @@ mod tests {
         g.on_local(pair(vec![]));
         let out = with_key(&mut g, &KeyPair::generate());
         let Some(ClientMsg::Send { pkg, .. }) = sent(&out) else { panic!() };
-        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: false } });
-        let told = out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "Handoff" && chat == "Docs FA" && text.contains("não respondeu em 30 s")));
+        let out = g.on_relay(ServerMsg::Pairing { pkg: pkg.clone(), state: PairState::Failed { reason: FailReason::NoAnswer, in_mailbox: true } });
+        let told = out.iter().any(|a| matches!(a, Action::Deliver { sender, chat, text, .. } if sender == "Handoff" && chat == "Docs FA" && text.contains("não respondeu em 2 min") && text.contains("ficou na caixa postal")));
         assert!(told, "{out:?}");
         let conn = Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas do FA".into() };
         // the key is cached now: the second request goes out at once
@@ -203,9 +213,9 @@ mod tests {
         let dest = KeyPair::generate();
         g.on_local(LocalReq::SendLoose { to: "c@m.com".into(), message: "x".repeat(200), files: vec![] });
         let out = with_key(&mut g, &dest);
-        let Some(ClientMsg::Send { kind, summary, .. }) = sent(&out) else { panic!() };
+        let Some(ClientMsg::Send { pkg, kind, summary, .. }) = sent(&out) else { panic!() };
         assert_eq!(*kind, Kind::Loose);
-        assert_eq!(open(&dest, summary).unwrap().len(), 80);
+        assert_eq!(open(&dest, summary, &format!("pkg:{pkg}:summary")).unwrap().data.len(), 80);
     }
 
     #[test]
@@ -224,6 +234,25 @@ mod tests {
         let out = g.on_relay(ServerMsg::Welcome { email: "v@m.com".into(), conns: vec![] });
         assert!(out.contains(&Action::Relay(ClientMsg::PubkeyOf { email: "c@m.com".into() })), "{out:?}");
         assert!(out.contains(&Action::Relay(ClientMsg::SetStatus { status: Status::Dnd })));
+    }
+
+    #[test]
+    fn directory_goes_to_the_relay_and_back() {
+        let (_d, mut g) = gate();
+        assert_eq!(g.on_local(LocalReq::Directory), vec![Action::Relay(ClientMsg::Directory)]);
+        let people = vec![proto::msg::Person { email: "c@m.com".into(), status: Status::Available }];
+        assert_eq!(g.on_relay(ServerMsg::Directory { people: people.clone() }), vec![Action::Ui(LocalEvent::Directory { people })]);
+    }
+
+    #[test]
+    fn visibility_is_kept_and_resent_on_welcome() {
+        let (_d, mut g) = gate();
+        let out = g.on_local(LocalReq::SetVisible { visible: false });
+        assert!(out.contains(&Action::Relay(ClientMsg::SetVisible { visible: false })), "{out:?}");
+        assert!(out.iter().any(|a| matches!(a, Action::Ui(LocalEvent::State { visible: false, .. }))), "{out:?}");
+        assert!(g.store.state().hidden, "kept on disk");
+        let out = g.on_relay(ServerMsg::Welcome { email: "v@m.com".into(), conns: vec![] });
+        assert!(out.contains(&Action::Relay(ClientMsg::SetVisible { visible: false })), "{out:?}");
     }
 
     #[test]

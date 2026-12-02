@@ -3,4 +3,5 @@ pub mod auth;
 pub mod install;
 pub mod hub;
 pub mod net;
+pub mod screen;
 pub mod store;

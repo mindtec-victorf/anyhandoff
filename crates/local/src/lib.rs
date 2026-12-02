@@ -1,5 +1,9 @@
 //! What the tray app and the MCP server say to the daemon, and the sealed package body.
+pub mod claude;
+pub mod discover;
 pub mod prompt;
+
+fn yes() -> bool { true }
 
 use proto::msg::{Kind, PairState};
 use serde::{Deserialize, Serialize};
@@ -16,7 +20,7 @@ pub struct PackageBody { pub message: String, pub files: Vec<FileBlob> }
 pub struct LocalChat { pub name: String, pub session_id: String, pub busy: bool, #[serde(default)] pub app: bool }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct ConnView { pub id: String, pub peer: String, pub peer_chat: String, pub my_chat: String }
+pub struct ConnView { pub id: String, pub peer: String, pub peer_chat: String, pub my_chat: String, #[serde(default)] pub code: String }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MailView { pub pkg: String, pub from: String, pub from_chat: String, pub kind: Kind, pub summary: String, pub at_ms: u64 }
@@ -33,7 +37,8 @@ pub enum LocalReq {
     Busy { pkg: String },
     Accept { pkg: String, chat: String },
     SendLoose { to: String, message: String, files: Vec<String> },
-    Pair { to: String, summary: String, message: String, files: Vec<String>, my_chat: String },
+    /// `new`: open another connection even when this chat already talks to `to` (else the open one is used).
+    Pair { to: String, summary: String, message: String, files: Vec<String>, my_chat: String, #[serde(default)] new: bool },
     ToMailbox { pkg: String },
     Discard { pkg: String },
     FetchMailbox,
@@ -41,16 +46,25 @@ pub enum LocalReq {
     DiscardMail { pkg: String },
     /// Take back a package still in `to`'s mailbox (the failed call's "Descartar").
     Recall { pkg: String, to: String },
+    /// Who of my company is online now.
+    Directory,
+    /// Use another relay (found on the network): signs out, as accounts belong to a relay.
+    SetRelay { url: String },
+    /// Show up (or not) in colleagues' directory; kept across restarts.
+    SetVisible { visible: bool },
     Say { conn: String, text: String },
     End { conn: String },
     Conns,
     Take { from: Option<String>, my_chat: String },
+    Ping { conn: String },
+    SetPaused { on: bool },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum LocalEvent {
-    State { email: Option<String>, dnd: bool, conns: Vec<ConnView>, mailbox: usize },
+    /// `visible`: shown in colleagues' directory ("Aparecer nas sugestões da empresa").
+    State { email: Option<String>, dnd: bool, conns: Vec<ConnView>, mailbox: usize, #[serde(default = "yes")] visible: bool, #[serde(default)] paused: bool },
     CodeSent,
     LoginError { code: String },
     Incoming { pkg: String, from: String, from_chat: String, kind: Kind, summary: String, files: usize, from_mailbox: bool },
@@ -65,9 +79,26 @@ pub enum LocalEvent {
     Ok,
     /// Whether the recall took the package back.
     Recalled { pkg: String, ok: bool },
+    /// A pairing request went through the connection already open with that person instead.
+    Reused { conn: String },
+    /// Colleagues online now (the answer to `LocalReq::Directory`).
+    Directory { people: Vec<proto::msg::Person> },
+    PeerState { conn: String, online: bool },
     Error { code: String },
 }
 
+/// Whether `ev` answers `req`; other events (state broadcasts, pairings) are skipped. Only `end` and `conns` answer with the state;
+/// `say` and `ping` are answered only by the relay's `PeerState` or an error.
+pub fn answers(req: &LocalReq, ev: &LocalEvent) -> bool {
+    let peer = matches!(req, LocalReq::Say { .. } | LocalReq::Ping { .. });
+    match ev {
+        LocalEvent::Error { .. } => true,
+        LocalEvent::PeerState { .. } => peer,
+        LocalEvent::Ok | LocalEvent::Taken { .. } | LocalEvent::Reused { .. } => !peer,
+        LocalEvent::State { .. } => matches!(req, LocalReq::End { .. } | LocalReq::Conns),
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {

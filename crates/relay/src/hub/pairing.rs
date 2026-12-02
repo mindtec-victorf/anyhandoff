@@ -1,4 +1,5 @@
-//! The pairing judge: 10 s to reach the screen, then 30 s (+2 s grace) to accept. The relay's clock decides.
+//! The pairing judge: 10 s to reach the screen, then 2 min (+2 s grace) to accept. The relay's clock decides.
+//! A request that does not pair (except over the 3-connection limit) waits in the target's mailbox.
 use proto::msg::{Conn, FailReason, PairState, ServerMsg, Stage, Status};
 use proto::timing::MAX_CONNS;
 
@@ -18,9 +19,11 @@ impl Hub {
     }
 
     fn fail(&mut self, now: u64, p: Package, reason: FailReason, tell_target: bool) -> Vec<Out> {
-        let msg = pairing(&p.pkg, PairState::Failed { reason, in_mailbox: false });
+        let in_mailbox = reason != FailReason::Limit && self.mailbox_has_room(&p);
+        let msg = pairing(&p.pkg, PairState::Failed { reason, in_mailbox });
         let out = if tell_target { self.to_all(&[&p.from, &p.to], msg) } else { self.to_all(&[&p.from], msg) };
-        self.failed.insert(p.pkg.clone(), (p, now));
+        // the mailbox keeps it (the sender can still recall it); otherwise the sender may choose later
+        if in_mailbox { self.store.push_mail(&p.to, p.mail(now)) } else { self.failed.insert(p.pkg.clone(), (p, now)); }
         out
     }
 
@@ -150,7 +153,7 @@ mod tests {
         let out = h.handle(20, SessionId(C), ClientMsg::Receipt { pkg: "p1".into(), stage: Stage::Delivered });
         assert_eq!(to_session(&out, V), vec![&ServerMsg::Pairing { pkg: "p1".into(), state: PairState::Delivered }]);
         let out = on_screen(&mut h, 30);
-        assert!(both_got(&out, &ServerMsg::Pairing { pkg: "p1".into(), state: PairState::OnScreen { remaining_ms: 30_000 } }));
+        assert!(both_got(&out, &ServerMsg::Pairing { pkg: "p1".into(), state: PairState::OnScreen { remaining_ms: 120_000 } }));
         let out = accept(&mut h, 29_030);
         let [ServerMsg::Pairing { state: PairState::Paired { conn }, .. }] = &to_session(&out, V)[..] else { panic!("{out:?}") };
         assert_eq!((conn.a.as_str(), conn.a_chat.as_str(), conn.b.as_str(), conn.b_chat.as_str()), ("v@m.com", "Docs FA", "c@m.com", "Telas do FA"));
@@ -170,7 +173,7 @@ mod tests {
     #[test]
     fn offline_target_fails_fast() {
         let mut h = two(); h.disconnect(5, SessionId(C));
-        assert_eq!(to_session(&ask(&mut h, "p1", 10), V), vec![&failed(FailReason::Offline, false)]);
+        assert_eq!(to_session(&ask(&mut h, "p1", 10), V), vec![&failed(FailReason::Offline, true)]);
     }
 
     #[test]
@@ -186,7 +189,7 @@ mod tests {
     fn busy_target_fails_busy() {
         let mut h = two(); ask(&mut h, "p1", 10);
         let out = h.handle(20, SessionId(C), ClientMsg::Busy { pkg: "p1".into() });
-        assert_eq!(out, vec![Out::To(SessionId(V), failed(FailReason::Busy, false))]);
+        assert_eq!(out, vec![Out::To(SessionId(V), failed(FailReason::Busy, true))]);
     }
 
     #[test]
@@ -194,29 +197,31 @@ mod tests {
         let mut h = two(); ask(&mut h, "p1", 0);
         beat(&mut h, 9_000);
         assert!(h.tick(10_000).is_empty());
-        assert!(both_got(&h.tick(10_001), &failed(FailReason::NotShown, false)));
+        assert!(both_got(&h.tick(10_001), &failed(FailReason::NotShown, true)));
     }
 
     #[test]
     fn accept_inside_grace_still_pairs() {
         let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
-        let out = accept(&mut h, 100 + 31_999);
+        let out = accept(&mut h, 100 + 121_999);
         assert!(matches!(to_session(&out, C)[..], [ServerMsg::Pairing { state: PairState::Paired { .. }, .. }]));
     }
 
     #[test]
     fn accept_after_grace_is_no_answer_even_before_tick() {
         let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
-        let out = accept(&mut h, 100 + 32_001);
-        assert!(both_got(&out, &failed(FailReason::NoAnswer, false)));
+        let out = accept(&mut h, 100 + 122_001);
+        assert!(both_got(&out, &failed(FailReason::NoAnswer, true)));
         assert!(h.store.conns_of("c@m.com").is_empty());
     }
 
     #[test]
     fn deadline_passes_without_accept() {
         let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
-        for t in (3_000..=33_000).step_by(3_000) { beat(&mut h, t); }
-        assert!(both_got(&h.tick(100 + 32_001), &failed(FailReason::NoAnswer, false)));
+        for t in (3_000..=123_000).step_by(3_000) { beat(&mut h, t); }
+        assert!(both_got(&h.tick(100 + 122_001), &failed(FailReason::NoAnswer, true)));
+        // nobody lost it: it waits in the mailbox (Alice, 18/11: "deixa na caixa postal")
+        assert_eq!(h.store.mailbox("c@m.com")[0].kind, Kind::Pairing);
     }
 
     #[test]
@@ -234,12 +239,14 @@ mod tests {
     }
 
     #[test]
-    fn failed_pairing_can_be_left_in_mailbox() {
+    fn a_late_accept_finds_it_in_the_mailbox_once() {
         let mut h = two(); ask(&mut h, "p1", 0); on_screen(&mut h, 100);
-        accept(&mut h, 100 + 32_001);
-        let out = h.handle(40_000, SessionId(V), ClientMsg::ToMailbox { pkg: "p1".into() });
-        assert_eq!(to_session(&out, V), vec![&ServerMsg::Sent { pkg: "p1".into(), to_mailbox: true }]);
-        assert_eq!(h.store.mailbox("c@m.com")[0].kind, Kind::Pairing);
+        accept(&mut h, 100 + 122_001);
+        assert_eq!(h.store.mailbox("c@m.com").len(), 1);
+        // already there: asking again does not duplicate it
+        let out = h.handle(130_000, SessionId(V), ClientMsg::ToMailbox { pkg: "p1".into() });
+        assert!(!to_session(&out, V).contains(&&ServerMsg::Sent { pkg: "p1".into(), to_mailbox: true }));
+        assert_eq!(h.store.mailbox("c@m.com").len(), 1);
     }
 
     #[test]

@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 local = { path = "../local" }
 proto = { path = "../proto" }
+client = { path = "../client" }
 anyhow = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

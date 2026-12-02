@@ -46,11 +46,26 @@ impl Hub {
     }
 
     /// Forgets a session; later tasks hook pending work here.
+    /// Colleagues of `email` online now: same corporate domain, not hidden, not `email`, by
+    /// address, at most 20. A public-provider address has no colleagues.
+    pub(crate) fn directory(&self, now: u64, email: &str) -> Vec<proto::msg::Person> {
+        let Some(mine) = proto::email::corporate_domain(email) else { return vec![] };
+        let mut people: Vec<proto::msg::Person> = self.by_email.keys()
+            .filter(|e| e.as_str() != email && !self.hidden.contains(e.as_str()) && self.is_online(e, now))
+            .filter(|e| proto::email::corporate_domain(e).is_some_and(|d| d.eq_ignore_ascii_case(mine)))
+            .map(|e| proto::msg::Person { email: e.clone(), status: self.status_of(e).unwrap_or(Status::Available) })
+            .collect();
+        people.sort_by(|a, b| a.email.cmp(&b.email));
+        people.truncate(20);
+        people
+    }
+
     pub(crate) fn drop_session(&mut self, now: u64, sid: SessionId) -> Vec<Out> {
         let Some(s) = self.sessions.remove(&sid) else { return vec![] };
         if self.by_email.get(&s.email) == Some(&sid) {
             self.by_email.remove(&s.email);
             self.status.remove(&s.email);
+            self.hidden.remove(&s.email);
         }
         self.fail_pendings_of(now, &s.email)
     }
@@ -102,5 +117,44 @@ mod tests {
         join(&mut h, 1, "c@m.com", 0);
         h.handle(1, SessionId(1), ClientMsg::SetStatus { status: Status::Dnd });
         assert_eq!(h.status_of("c@m.com"), Some(Status::Dnd));
+    }
+
+    fn dir(h: &mut crate::hub::Hub, sid: u64) -> Vec<String> {
+        let out = h.handle(10, SessionId(sid), ClientMsg::Directory);
+        match &out[..] { [Out::To(_, ServerMsg::Directory { people })] => people.iter().map(|p| p.email.clone()).collect(), o => panic!("{o:?}") }
+    }
+
+    #[test]
+    fn the_directory_lists_colleagues_online() {
+        let mut h = hub();
+        for (i, e) in ["v@a.com", "c@a.com", "x@b.com", "g@gmail.com"].iter().enumerate() { join(&mut h, i as u64 + 1, e, 0); }
+        h.handle(1, SessionId(2), ClientMsg::SetStatus { status: Status::Dnd });
+        let out = h.handle(10, SessionId(1), ClientMsg::Directory);
+        assert_eq!(out, vec![Out::To(SessionId(1), ServerMsg::Directory { people: vec![proto::msg::Person { email: "c@a.com".into(), status: Status::Dnd }] })]);
+    }
+
+    #[test]
+    fn a_hidden_colleague_is_not_listed() {
+        let mut h = hub();
+        join(&mut h, 1, "v@a.com", 0); join(&mut h, 2, "c@a.com", 0);
+        h.handle(1, SessionId(2), ClientMsg::SetVisible { visible: false });
+        assert!(dir(&mut h, 1).is_empty());
+        h.handle(2, SessionId(2), ClientMsg::SetVisible { visible: true });
+        assert_eq!(dir(&mut h, 1), ["c@a.com"]);
+    }
+
+    #[test]
+    fn a_public_email_sees_nobody() {
+        let mut h = hub();
+        join(&mut h, 1, "g@gmail.com", 0); join(&mut h, 2, "h@gmail.com", 0);
+        assert!(dir(&mut h, 1).is_empty());
+    }
+
+    #[test]
+    fn at_most_twenty() {
+        let mut h = hub();
+        join(&mut h, 1, "v@a.com", 0);
+        for i in 0..25 { join(&mut h, 100 + i, &format!("p{i:02}@a.com"), 0); }
+        assert_eq!(dir(&mut h, 1).len(), 20);
     }
 }

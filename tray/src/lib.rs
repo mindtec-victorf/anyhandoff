@@ -25,7 +25,7 @@ pub const SPRING: Spring = Spring::new(0.434, 0.241);
 
 /// What the shell thread applies: show/hide the box and redraw the tray icon.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool, pub hue: f32 }
+pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool, pub hue: f32, pub focus: bool }
 
 pub struct State {
     pub ui: Ui,
@@ -56,11 +56,13 @@ pub struct State {
     codes_read: f64,
     /// The connection whose link button the pointer is over (it turns red and breaks).
     pub hover_link: Option<String>,
+    /// Each person's orb image, drawn once (the view only reads the state).
+    orbs: std::cell::RefCell<std::collections::HashMap<String, Pixels>>,
     settings: Settings,
     last: Option<Shell>,
     saved: Contacts,
     /// The screen the text fields were last filled for.
-    kind: Option<std::mem::Discriminant<Screen>>,
+    kind: Option<(std::mem::Discriminant<Screen>, bool)>,
 }
 
 /// The particle cloud, the threads and the black hole, drawn in software and shown as images.
@@ -90,13 +92,9 @@ fn goal(state: &proto::msg::PairState) -> ThreadGoal {
 
 fn files_in(screen: &Screen) -> usize { if let Screen::Compose { files, .. } = screen { files.len() } else { 0 } }
 
-/// A file drag is heading for the dot: the button held 200 ms or more, the cursor moved 12 points
-/// or more, and it is within 90 points of the icon's centre. Physical pixels, `scale` the display's.
-pub fn drag_near(icon: (i32, i32, i32, i32), cursor: (i32, i32), held_ms: u64, moved_px: i32, scale: f64) -> bool {
-    let (cx, cy) = (icon.0 + icon.2 / 2, icon.1 + icon.3 / 2);
-    let d = ((cursor.0 - cx) as f64).hypot((cursor.1 - cy) as f64);
-    held_ms >= 200 && moved_px as f64 >= 12.0 * scale && d <= 90.0 * scale
-}
+/// A drag has started (the button held 120 ms or more and the cursor moved 8 points or more):
+/// the drop zone goes up over the dot at once, so it is there before the cursor arrives.
+pub fn dragging(held_ms: u64, moved_px: i32, scale: f64) -> bool { held_ms >= 120 && moved_px as f64 >= 8.0 * scale }
 
 /// The drop zone: a small window that appears over the dot only while a drag heads there, so
 /// files dropped on the dot land in the black hole (spec §10 risk 6). Its state only forwards.
@@ -167,7 +165,7 @@ impl State {
         ui.hue = settings.hue;
         // hosting resumes from the start: no early save may record it as off
         if settings.host_relay { ui.host = trayui::ui::HostState::Starting }
-        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, hover_link: None, settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
+        State { ui, t: 0.0, out: None, shell: None, fx: Fx::new(), focused: false, epoch: std::time::Instant::now(), opened_at: None, handle: None, relay: None, codes: vec![], codes_read: 0.0, hover_link: None, orbs: Default::default(), settings, last: None, saved: contacts, kind: None, email: TextEdit::new(""), code: TextEdit::new(""), query: TextEdit::new(""), note: TextEdit::new(""), to: TextEdit::new(""), who: TextEdit::new("") }
     }
 
     pub fn send(&self, reqs: Vec<LocalReq>) {
@@ -189,8 +187,28 @@ impl State {
         });
     }
 
+    /// Asks the network who hosts a Handoff relay, off the UI thread; the answer comes back as `RelaysFound`.
+    fn scan(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            let target = local::discover::BROADCAST.parse().expect("broadcast address");
+            let urls = local::discover::discover(target, Duration::from_millis(800));
+            h.update(move |s, tx| { s.act(Action::RelaysFound(urls)); tx.animated(); });
+        });
+    }
+
     /// The app opens hosting again if it was hosting when it closed.
     pub fn resume_hosting(&mut self) { if matches!(self.ui.host, trayui::ui::HostState::Starting) && self.relay.is_none() { self.start_hosting() } }
+
+    /// `email`'s orb (the prototype's `.mo` glow in their colour), drawn the first time it is needed.
+    pub fn orb_px(&self, email: &str) -> Pixels {
+        self.orbs.borrow_mut().entry(email.to_string()).or_insert_with(|| {
+            let c = trayui::fx::person_orb(trayui::contacts::hue_of(email), 56);
+            let px = Pixels::new();
+            px.set(56, 56, c.straight());
+            px
+        }).clone()
+    }
 
     /// Seconds since the app started, from its own clock.
     pub fn now(&self) -> f64 { self.epoch.elapsed().as_secs_f64() }
@@ -226,8 +244,9 @@ impl State {
 
     /// After any change: tell the shell when visibility or the tray state moved, and keep contacts on disk.
     pub fn after(&mut self) {
+        if std::mem::take(&mut self.ui.scan) { self.scan() }
         self.sync_edits();
-        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue };
+        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue, focus: trayui::ui::wants_focus(&self.ui.screen) };
         if self.last.is_none_or(|l| !l.visible) && now.visible { self.opened_at = Some(self.t) }
         if self.last != Some(now) {
             self.last = Some(now);
@@ -252,9 +271,10 @@ impl State {
         self.ui.screen = Screen::PinHint;
     }
 
-    /// A screen starts with its fields showing what the Ui holds (empty for a new one), never the last use's text.
+    /// A screen starts with its fields showing what the Ui holds (empty for a new one), never the last use's text;
+    /// the login's e-mail step and code step count as different screens.
     fn sync_edits(&mut self) {
-        let k = std::mem::discriminant(&self.ui.screen);
+        let k = (std::mem::discriminant(&self.ui.screen), matches!(self.ui.screen, Screen::Login { step: trayui::ui::LoginStep::Code, .. }));
         if self.kind == Some(k) { return }
         self.kind = Some(k);
         match &self.ui.screen {
@@ -268,7 +288,7 @@ impl State {
 
     /// Something on screen moves: the countdown, the threads or a pill that will expire.
     pub fn animating(&self) -> bool {
-        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Pill { .. })
+        matches!(self.ui.screen, Screen::Incoming { .. } | Screen::PickChat { deadline: Some(_), .. } | Screen::Pill { .. } | Screen::Working { .. })
             // a failed call stays for the choice, but its threads stop once they have faded
             || matches!(self.ui.screen, Screen::Calling { .. }) && !self.fx.threads.faded()
             // a send left open behind other windows stops turning (no CPU for nobody)
@@ -369,7 +389,7 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
                     released = None;
                     let (since, from) = *press.get_or_insert((std::time::Instant::now(), at));
                     let moved = ((at.0 - from.0) as f64).hypot((at.1 - from.1) as f64) as i32;
-                    if !zone_up && let Some(r) = t.icon_rect() && drag_near(r, at, since.elapsed().as_millis() as u64, moved, scale) {
+                    if !zone_up && dragging(since.elapsed().as_millis() as u64, moved, scale) && let Some(r) = t.icon_rect() {
                         let side = (ZONE as f64 * scale).round() as i32;
                         zone.set_position((r.0 + r.2 / 2 - side / 2, r.1 + r.3 / 2 - side / 2));
                         // shown without taking the focus: the drag source keeps it, the box stays open
@@ -390,7 +410,8 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
             // a living dot (breathing, blinking, shimmering) gets a new frame 15 times a second; the
             // drag watch looks 10 times a second otherwise
             let alive = shown.is_some_and(|p| matches!(p.tray, TrayState::Live | TrayState::Mail | TrayState::Ink));
-            let next = match rx.recv_timeout(Duration::from_millis(if alive || zone_up { 66 } else { 100 })) {
+            // while the button is held the watch looks 30 times a second, so a quick drag finds the zone
+            let next = match rx.recv_timeout(Duration::from_millis(if press.is_some() || zone_up { 33 } else if alive { 66 } else { 100 })) {
                 Ok(sh) => Some(sh), Err(std_mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return,
             };
             let Some(mut sh) = next else {
@@ -411,8 +432,12 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
                     if let (Some(t), Some(&(scale, display))) = (&tray, SCREEN.get()) {
                         if let Some(rect) = t.icon_rect() { handle.set_position(anchor(rect, scale, display)) }
                     }
-                    handle.open()
+                    // a pill or a request shows without taking the keyboard from where the person types
+                    if sh.focus { handle.open() } else { handle.show() }
                 } else { handle.close() }
+            } else if sh.visible && sh.focus && shown.is_some_and(|p| !p.focus) {
+                // a request the person clicked becomes the chat list: now it may take the keyboard
+                handle.focus()
             }
             shown = Some(sh);
         }

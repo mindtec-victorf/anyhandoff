@@ -61,11 +61,11 @@ pub fn check_stream(stdout: &str, chat: &str, text: &str) -> Result<(), String> 
 struct Agent { kind: Option<String>, #[serde(rename = "sessionId")] session_id: Option<String>, name: Option<String>, status: Option<String> }
 
 /// Interactive, named sessions only: Handoff's own `claude -p` deliveries and background sessions never show up as targets.
-pub fn parse_agents(json: &str) -> Vec<LocalChat> {
-    serde_json::from_str::<Vec<Agent>>(json).unwrap_or_default().into_iter()
+pub fn parse_agents(json: &str) -> Option<Vec<LocalChat>> {
+    Some(serde_json::from_str::<Vec<Agent>>(json).ok()?.into_iter()
         .filter(|a| a.kind.as_deref() == Some("interactive"))
         .filter_map(|a| Some(LocalChat { name: a.name.filter(|n| !n.is_empty())?, session_id: a.session_id.unwrap_or_default(), busy: a.status.as_deref() == Some("busy"), app: false }))
-        .collect()
+        .collect())
 }
 
 fn home() -> PathBuf { crate::paths::home_dir() }
@@ -84,54 +84,131 @@ fn transcript_head(session_id: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-pub struct ClaudeAgents { pub bin: PathBuf }
-impl Agents for ClaudeAgents {
-    fn list(&self) -> Vec<LocalChat> {
-        match Command::new(&self.bin).args(["agents", "--json"]).stdin(Stdio::null()).output() {
-            Ok(o) if o.status.success() => parse_agents(&String::from_utf8_lossy(&o.stdout)).into_iter()
-                .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect(),
-            _ => vec![],
-        }
+/// The chats one `claude` sees (WSL and Windows each see only their own).
+fn chats_of(bin: &PathBuf) -> Option<Vec<LocalChat>> {
+    match Command::new(bin).args(["agents", "--json"]).stdin(Stdio::null()).output() {
+        Ok(o) if o.status.success() => Some(parse_agents(&String::from_utf8_lossy(&o.stdout))?.into_iter()
+            .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect()),
+        _ => None,
     }
 }
 
-pub struct ClaudeCourier { pub bin: PathBuf }
+/// Every side's chats in order, each session once.
+pub fn merge_chats(lists: Vec<Vec<LocalChat>>) -> Vec<LocalChat> {
+    let mut seen = std::collections::HashSet::new();
+    lists.into_iter().flatten().filter(|c| seen.insert(c.session_id.clone())).collect()
+}
+
+/// The `claude` whose side has a chat called `chat`.
+pub fn host_of<'a>(hosts: &'a [(PathBuf, Vec<LocalChat>)], chat: &str) -> Option<&'a PathBuf> {
+    hosts.iter().find(|(_, chats)| chats.iter().any(|c| c.name == chat)).map(|(b, _)| b)
+}
+
+/// Under WSL, the current Windows user's `claude.exe` (`<profile>/.local/bin/claude.exe`): Windows
+/// chats are invisible to the Linux `claude` (Alice, 23/11: "[TVOS] TV" never showed up to accept).
+/// Only this profile: another account's folder could plant a program here.
+pub fn windows_claude(profile: &std::path::Path) -> Option<PathBuf> {
+    Some(profile.join(".local/bin/claude.exe")).filter(|p| p.is_file())
+}
+
+/// The current Windows user's profile as a WSL path (`/mnt/c/Users/<name>`), asked of Windows itself.
+// absolute path: a login shell started by wsl.exe may lack the Windows folders in PATH
+pub fn windows_profile() -> Option<PathBuf> {
+    let out = Command::new("/mnt/c/Windows/System32/cmd.exe").args(["/c", "echo", "%USERPROFILE%"]).stdin(Stdio::null()).stderr(Stdio::null()).current_dir("/mnt/c").output().ok()?;
+    let win = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !win.contains(':') { return None }
+    let out = Command::new("wslpath").args(["-u", &win]).output().ok()?;
+    Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())).filter(|p| p.is_dir())
+}
+
+/// Every `claude` this PC has, found again on each call: `local::claude::current()` first, then `extra`
+/// (under WSL, the Windows `claude.exe`).
+pub fn bins(extra: &[PathBuf]) -> Vec<PathBuf> { std::iter::once(local::claude::current()).chain(extra.iter().cloned()).collect() }
+
+pub struct ClaudeAgents { pub extra: Vec<PathBuf> }
+impl Agents for ClaudeAgents {
+    /// The chats every one of `bins(extra)` sees, each session once.
+    fn list(&self) -> Option<Vec<LocalChat>> { bins(&self.extra).iter().map(chats_of).collect::<Option<Vec<_>>>().map(merge_chats) }
+}
+
+pub struct ClaudeCourier { pub extra: Vec<PathBuf> }
 impl Courier for ClaudeCourier {
+    /// Delivers through the one of `bins(extra)` whose side has `chat`; with one side, or none listing it, through the first.
     fn deliver(&self, sender: &str, chat: &str, text: &str) -> Result<(), String> {
-        use std::io::{Read, Write};
-        let nonce = format!("{:016x}", rand::random::<u64>());
-        let mut child = Command::new(&self.bin)
-            .args(["-p", "-n", sender, "--model", "haiku", "--setting-sources", "", "--strict-mcp-config",
-                   "--system-prompt", &system_prompt(chat, &nonce), "--output-format", "stream-json", "--verbose",
-                   // `=` form: the flag is variadic and would swallow what follows
-                   "--allowedTools=SendMessage,ToolSearch"])
-            .current_dir(home()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-            .spawn().map_err(|e| format!("spawn: {e}"))?;
-        // the prompt goes through stdin: no argv length limit
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let prompt = delivery_prompt(text, &nonce);
-        std::thread::spawn(move || { let _ = stdin.write_all(prompt.as_bytes()); });
-        // drain both pipes while waiting, so a chatty claude never blocks on a full pipe
-        let (mut out, mut err) = (child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
-        let out_t = std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s });
-        let err_t = std::thread::spawn(move || { let mut s = String::new(); let _ = err.read_to_string(&mut s); s });
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) if start.elapsed() > DELIVERY_TIMEOUT => { let _ = child.kill(); let _ = child.wait(); return Err("timeout".into()); }
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                Err(e) => return Err(format!("wait: {e}")),
-            }
-        };
-        let (stdout, stderr) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
-        if !status.success() { return Err(format!("exit {status}: {}", stderr.chars().take(200).collect::<String>())); }
-        check_stream(&stdout, chat, text)
+        let bins = bins(&self.extra);
+        let hosts: Vec<(PathBuf, Vec<LocalChat>)> = if bins.len() > 1 { bins.iter().map(|b| (b.clone(), chats_of(b).unwrap_or_default())).collect() } else { vec![] };
+        let bin = host_of(&hosts, chat).or(bins.first()).ok_or("no claude")?;
+        deliver_with(bin, sender, chat, text)
     }
+}
+
+fn deliver_with(bin: &PathBuf, sender: &str, chat: &str, text: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let nonce = format!("{:016x}", rand::random::<u64>());
+    let mut child = Command::new(bin)
+        .args(["-p", "-n", sender, "--model", "haiku", "--setting-sources", "", "--strict-mcp-config",
+               "--system-prompt", &system_prompt(chat, &nonce), "--output-format", "stream-json", "--verbose",
+               // `=` form: the flag is variadic and would swallow what follows
+               "--allowedTools=SendMessage,ToolSearch"])
+        .current_dir(home()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("spawn: {e}"))?;
+    // the prompt goes through stdin: no argv length limit
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let prompt = delivery_prompt(text, &nonce);
+    std::thread::spawn(move || { let _ = stdin.write_all(prompt.as_bytes()); });
+    // drain both pipes while waiting, so a chatty claude never blocks on a full pipe
+    let (mut out, mut err) = (child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
+    let out_t = std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s });
+    let err_t = std::thread::spawn(move || { let mut s = String::new(); let _ = err.read_to_string(&mut s); s });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if start.elapsed() > DELIVERY_TIMEOUT => { let _ = child.kill(); let _ = child.wait(); return Err("timeout".into()); }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("wait: {e}")),
+        }
+    };
+    let (stdout, stderr) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
+    if !status.success() { return Err(local::claude::failure(status.code(), &stdout, &stderr)); }
+    check_stream(&stdout, chat, text)
 }
 
 #[cfg(test)]
 mod tests {
+    fn chat(name: &str, id: &str) -> LocalChat { LocalChat { name: name.into(), session_id: id.into(), busy: false, app: false } }
+
+    #[test]
+    fn both_sides_are_listed_once() {
+        // WSL and Windows each list their own chats; the same session never shows twice
+        let wsl = vec![chat("[OPS] Handy", "a")];
+        let win = vec![chat("[TVOS] TV", "b"), chat("[OPS] Handy", "a")];
+        let all = merge_chats(vec![wsl, win]);
+        assert_eq!(all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["[OPS] Handy", "[TVOS] TV"]);
+    }
+
+    #[test]
+    fn a_chat_is_delivered_by_the_side_that_has_it() {
+        let hosts = vec![(PathBuf::from("claude"), vec![chat("[OPS] Handy", "a")]), (PathBuf::from("/mnt/c/claude.exe"), vec![chat("[TVOS] TV", "b")])];
+        assert_eq!(host_of(&hosts, "[TVOS] TV"), Some(&PathBuf::from("/mnt/c/claude.exe")));
+        assert_eq!(host_of(&hosts, "[OPS] Handy"), Some(&PathBuf::from("claude")));
+        assert_eq!(host_of(&hosts, "fechado"), None);
+    }
+
+    #[test]
+    fn under_wsl_only_this_users_windows_claude_is_used() {
+        let root = tempfile::tempdir().unwrap();
+        // another account's claude.exe must never run: only the current profile counts
+        let other = root.path().join("Outro/.local/bin");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("claude.exe"), b"MZ").unwrap();
+        let me = root.path().join("Alice");
+        assert_eq!(windows_claude(&me), None);
+        std::fs::create_dir_all(me.join(".local/bin")).unwrap();
+        std::fs::write(me.join(".local/bin/claude.exe"), b"MZ").unwrap();
+        assert_eq!(windows_claude(&me), Some(me.join(".local/bin/claude.exe")));
+    }
+
     use super::*;
 
     #[test]
@@ -142,7 +219,7 @@ mod tests {
           {"pid":3,"kind":"background","sessionId":"c","name":"v: X","status":"idle"},
           {"pid":4,"kind":"interactive","sessionId":"d","status":"idle"}
         ]"#;
-        let chats = parse_agents(json);
+        let chats = parse_agents(json).unwrap();
         assert_eq!(chats.len(), 2);
         assert_eq!((chats[1].name.as_str(), chats[1].session_id.as_str(), chats[1].busy), ("Telas do FA", "b", true));
     }

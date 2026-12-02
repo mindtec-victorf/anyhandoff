@@ -15,10 +15,14 @@ pub struct Config { pub relay: String, pub email: Option<String> }
 impl Default for Config { fn default() -> Self { Config { relay: "http://127.0.0.1:8787".into(), email: None } } }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct ConnLink { pub conn: Conn, pub my_chat: String }
+pub struct ConnLink { pub conn: Conn, pub my_chat: String,
+    /// The chat's session id: a renamed chat is still found (links from before it have none).
+    #[serde(default)] pub my_chat_id: String,
+    #[serde(default)] pub peer_key: String,
+    #[serde(default)] pub last_at: u64 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String> }
+pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String>, #[serde(default)] pub hidden: bool, #[serde(default)] pub paused: bool }
 
 #[derive(Clone)]
 pub struct DaemonStore { pub paths: Paths }
@@ -28,17 +32,22 @@ impl DaemonStore {
 
     fn read(&self, name: &str) -> Option<String> { fs::read_to_string(self.paths.file(name)).ok() }
 
-    /// Secrets are written 0600 from the first byte.
+    /// Replaces `name` with `data` all at once: writes `<name>.tmp` (0600 from the first byte), flushes it to disk
+    /// and renames it over `name`, so a reader or a crash sees either the whole old file or the whole new one.
     fn write_private(&self, name: &str, data: &str) {
         let p = self.paths.file(name);
+        let tmp = self.paths.file(&format!("{name}.tmp"));
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
         { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
-        let mut f = opts.open(&p).expect("write daemon file");
+        let mut f = opts.open(&tmp).expect("write daemon file");
         f.write_all(data.as_bytes()).expect("write daemon file");
+        f.sync_all().expect("write daemon file");
+        drop(f);
         #[cfg(unix)]
-        { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).expect("chmod daemon file"); }
+        { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).expect("chmod daemon file"); }
+        fs::rename(&tmp, &p).expect("write daemon file");
     }
 
     pub fn keys(&self) -> KeyPair {
@@ -86,6 +95,31 @@ mod tests {
         let root = dir.path().join("h");
         assert_eq!(mode(&root), 0o700);
         for f in ["keys.json", "token", "local.secret"] { assert_eq!(mode(&root.join(f)), 0o600, "{f}"); }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_replaces_the_whole_file_at_once() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let s = DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
+        s.set_config(&Config { relay: "http://um".into(), email: Some("a@m.com".into()) });
+        let mut before = std::fs::File::open(dir.path().join("h/config.json")).unwrap();
+        s.set_config(&Config { relay: "http://dois".into(), email: None });
+        let mut old = String::new();
+        before.read_to_string(&mut old).unwrap();
+        assert!(old.contains("http://um") && old.contains("a@m.com"), "the earlier reader sees the earlier file whole: {old}");
+        assert_eq!(s.config().relay, "http://dois");
+        assert!(!dir.path().join("h/config.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_leftover_temp_file_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
+        let key = s.keys().public_b64();
+        std::fs::write(dir.path().join("h/keys.json.tmp"), "{\"cort").unwrap();
+        assert_eq!(s.keys().public_b64(), key);
     }
 
     #[test]

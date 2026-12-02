@@ -12,7 +12,7 @@ fn signed_in() -> (State, mpsc::UnboundedReceiver<LocalReq>) {
     let (tx, rx) = mpsc::unbounded_channel();
     s.out = Some(tx);
     s.ui.connected(true);
-    s.ui.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0 }, 0.0);
+    s.ui.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 0.0);
     (s, rx)
 }
 
@@ -44,9 +44,9 @@ fn clicking_accept_then_a_chat_sends_accept() {
 
 #[test]
 fn the_countdown_wedge_shrinks() {
-    assert_eq!(views::clock_fraction(10.0, 40.0), 1.0);
-    assert!((views::clock_fraction(25.0, 40.0) - 0.5).abs() < 1e-6);
-    assert_eq!(views::clock_fraction(41.0, 40.0), 0.0);
+    assert_eq!(views::clock_fraction(10.0, 130.0), 1.0);
+    assert!((views::clock_fraction(70.0, 130.0) - 0.5).abs() < 1e-6);
+    assert_eq!(views::clock_fraction(131.0, 130.0), 0.0);
 }
 
 #[test]
@@ -147,8 +147,12 @@ fn every_screen_keeps_its_text_inside_the_box() {
         ("settings-failed", Screen::Settings),
         ("pin", Screen::PinHint),
         ("menu", Screen::Menu),
+        ("working", Screen::Working { text: "Entregando em Documentação do Faça Acontecer…".into(), until: 99.0 }),
         ("contacts", Screen::Contacts { query: String::new(), sel: 0, draft: None }),
         ("choose", Screen::Contacts { query: String::new(), sel: 1, draft: Some(trayui::ui::Draft { files: vec!["C:/a.png".into()], note: "veja".into() }) }),
+        ("contacts-company", Screen::Contacts { query: String::new(), sel: 0, draft: None }),
+        ("found-relays", Screen::FoundRelays { urls: vec!["http://192.168.15.14:8787".into(), "http://192.168.100.200:8787".into()] }),
+        ("login-searching", Screen::Working { text: "Procurando o Handoff na rede…".into(), until: 99.0 }),
         ("choose-invite", Screen::Contacts { query: "novo.colega.de.trabalho@ifsolucoes.com".into(), sel: 0, draft: Some(trayui::ui::Draft { files: vec![], note: "oi".into() }) }),
     ];
     let mut breaks = vec![];
@@ -165,6 +169,9 @@ fn every_screen_keeps_its_text_inside_the_box() {
         s.ui.contacts.used("ana@ifsolucoes.com");
         for i in 0..8 { s.ui.contacts.used(&format!("colega.numero.{i}@ifsolucoes.com")) }
         if name == "compose-typing" { s.to = rune::TextEdit::new("c"); }
+        if name == "contacts-company" {
+            s.ui.people = (1..=5).map(|i| proto::msg::Person { email: format!("colega.da.empresa.{i}@ifsolucoes.com"), status: if i == 2 { proto::msg::Status::Dnd } else { proto::msg::Status::Available } }).collect();
+        }
         if name == "settings-host" {
             s.ui.host = trayui::ui::HostState::On { url: "http://192.168.15.14:8787".into() };
             s.codes = vec![("bob.henrique.de.oliveira@ifsolucoes.com".into(), "123456".into()), ("ana@ifsolucoes.com".into(), "654321".into())];
@@ -183,7 +190,9 @@ fn every_screen_keeps_its_text_inside_the_box() {
         }
         for e in els.iter().filter(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) && !e.exiting && e.opacity > 0.05) {
             let r = e.rect;
-            let out = r[0] < b[0] - 0.5 || r[1] < b[1] - 0.5 || r[0] + r[2] > b[0] + b[2] + 0.5 || r[1] + r[3] > b[1] + b[3] + 0.5;
+            // text keeps 4 points clear of the box's edges (its padding, at least)
+            let m = 4.0;
+            let out = r[0] < b[0] + m - 0.5 || r[1] < b[1] + m - 0.5 || r[0] + r[2] > b[0] + b[2] - m + 0.5 || r[1] + r[3] > b[1] + b[3] - m + 0.5;
             if out { breaks.push(format!("{name}: {:?} at {:?} leaves the box {:?}", e.text.as_deref().unwrap_or(""), r.map(|v| v.round()), b.map(|v| v.round()))) }
         }
     }
@@ -191,14 +200,13 @@ fn every_screen_keeps_its_text_inside_the_box() {
 }
 
 #[test]
-fn a_drag_near_the_dot_wakes_the_drop_zone() {
-    use handoff_tray::drag_near;
-    let icon = (1688, 1168, 32, 32); // centre 1704, 1184
-    assert!(drag_near(icon, (1700, 1150), 300, 40, 1.0), "held, moving, close");
-    assert!(!drag_near(icon, (1700, 1150), 120, 40, 1.0), "a click is not a drag");
-    assert!(!drag_near(icon, (1700, 1150), 300, 3, 1.0), "held still is not a drag");
-    assert!(!drag_near(icon, (1500, 1000), 300, 40, 1.0), "too far from the dot");
-    assert!(drag_near(icon, (1704 - 120, 1184), 300, 40, 1.5), "the reach grows with the scale");
+fn any_file_drag_readies_the_drop_zone() {
+    use handoff_tray::dragging;
+    // the zone is up over the dot before the cursor gets there, wherever the drag starts
+    assert!(dragging(150, 10, 1.0), "held and moving");
+    assert!(!dragging(100, 40, 1.0), "a click is not a drag");
+    assert!(!dragging(300, 5, 1.0), "held still is not a drag");
+    assert!(!dragging(150, 10, 1.5), "the threshold grows with the scale");
 }
 
 #[test]

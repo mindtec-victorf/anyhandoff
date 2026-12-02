@@ -61,6 +61,7 @@ pub fn box_size(screen: &Screen, hover: bool) -> (f32, Option<f32>) {
         // the pill hugs its text, as the prototype's does
         Screen::Pill { text, .. } => ((text.chars().count() as f32 * 7.5 + 56.0).clamp(120.0, 300.0), Some(34.0)),
         Screen::Menu => (210.0, None),
+        Screen::Working { text, .. } => ((text.chars().count() as f32 * 7.5 + 76.0).clamp(160.0, 300.0), Some(34.0)),
         _ => (300.0, None),
     }
 }
@@ -71,7 +72,7 @@ pub fn box_radius(screen: &Screen) -> f32 {
         Screen::Hidden => 15.0,
         Screen::Incoming { .. } | Screen::Calling { .. } => 40.0,
         Screen::PickChat { .. } | Screen::Compose { .. } => 32.0,
-        Screen::Pill { .. } => 17.0,
+        Screen::Pill { .. } | Screen::Working { .. } => 17.0,
         Screen::Menu => 14.0,
         _ => 30.0,
     }

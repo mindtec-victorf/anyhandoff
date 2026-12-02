@@ -23,6 +23,15 @@ struct Job { pkg: Option<String>, sender: String, chat: String, text: String }
 /// One FIFO worker per chat keeps a chat's messages in order; a semaphore caps the processes overall.
 struct Deliveries { queues: std::collections::HashMap<String, mpsc::UnboundedSender<Job>>, limit: Arc<tokio::sync::Semaphore>, courier: Arc<dyn Courier>, back: mpsc::Sender<GateInput> }
 
+/// One line per delivery step in `deliveries.log`: the daemon runs hidden, this is how a failure is seen.
+pub fn log_delivery(store: &DaemonStore, chat: &str, what: &str) {
+    use std::io::Write;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(store.paths.file("deliveries.log")) {
+        let _ = writeln!(f, "{ms} {chat} {}", what.replace('\n', " "));
+    }
+}
+
 impl Deliveries {
     fn push(&mut self, job: Job) {
         let tx = self.queues.entry(job.chat.clone()).or_insert_with(|| {
@@ -57,15 +66,29 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
         let actions = match input {
             GateInput::Local(LocalReq::Login { email }) => { login_code(store.clone(), email, events.clone()); continue }
             GateInput::Local(LocalReq::Code { email, code }) => { login_verify(store.clone(), email, code, events.clone(), relink.clone()); continue }
+            GateInput::Local(LocalReq::SetRelay { url }) => {
+                if switch_relay(&store, &url) {
+                    relink.notify_one();
+                    gate.signed_out();
+                    let _ = events.send(gate.state_event());
+                } else {
+                    let _ = events.send(LocalEvent::Error { code: "bad_relay_url".into() });
+                }
+                continue
+            }
             GateInput::Local(LocalReq::Logout) => {
                 store.set_token(None);
                 relink.notify_one();
-                let _ = events.send(LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0 });
+                gate.signed_out();
+                let _ = events.send(gate.state_event());
                 continue
             }
             GateInput::Local(req) => gate.on_local(req),
             GateInput::Relay(msg) => gate.on_relay(msg),
-            GateInput::Delivery { pkg, chat, result } => gate.on_delivery(pkg, chat, result),
+            GateInput::Delivery { pkg, chat, result } => {
+                log_delivery(&store, &chat, &match &result { Ok(()) => "entregue".to_string(), Err(e) => format!("falhou: {e}") });
+                gate.on_delivery(pkg, chat, result)
+            }
         };
         for a in actions {
             match a {
@@ -74,7 +97,7 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
                     match tx { Some(tx) => { let _ = tx.send(m).await; } None => { let _ = events.send(LocalEvent::Error { code: "offline".into() }); } }
                 }
                 Action::Ui(e) => { let _ = events.send(e); }
-                Action::Deliver { pkg, sender, chat, text } => deliveries.push(Job { pkg, sender, chat, text }),
+                Action::Deliver { pkg, sender, chat, text } => { log_delivery(&store, &chat, "começou"); deliveries.push(Job { pkg, sender, chat, text }) }
             }
         }
     }
@@ -106,6 +129,20 @@ fn login_verify(store: DaemonStore, email: String, code: String, events: broadca
     });
 }
 
+/// Points this PC at another relay: its accounts are not the old one's, so the token and the
+/// e-mail go; the relay loop reconnects there. `false` (nothing changed) for a broken address.
+pub(crate) fn switch_relay(store: &DaemonStore, url: &str) -> bool {
+    let url = url.trim().trim_end_matches('/');
+    let ok = (url.starts_with("http://") || url.starts_with("https://")) && url.len() > 8 && !url.contains(char::is_whitespace);
+    if !ok { return false }
+    let mut cfg = store.config();
+    cfg.relay = url.to_string();
+    cfg.email = None;
+    store.set_config(&cfg);
+    store.set_token(None);
+    true
+}
+
 /// Keeps one relay session alive while there is a token; reconnects with backoff 1 s → 30 s.
 async fn relay_loop(store: DaemonStore, gate: mpsc::Sender<GateInput>, relay_tx: RelayTx, relink: Arc<Notify>) {
     let mut backoff = Duration::from_secs(1);
@@ -130,5 +167,39 @@ async fn relay_loop(store: DaemonStore, gate: mpsc::Sender<GateInput>, relay_tx:
         }
         tokio::select! { _ = tokio::time::sleep(backoff) => {}, _ = relink.notified() => {} }
         backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_delivery_leaves_a_line_in_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
+        super::log_delivery(&store, "[IFS] CasasTemporada", "começou");
+        super::log_delivery(&store, "[IFS] CasasTemporada", &format!("{:?}", Err::<(), _>("timeout")));
+        let log = std::fs::read_to_string(store.paths.file("deliveries.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("[IFS] CasasTemporada") && lines[0].ends_with("começou"));
+        assert!(lines[1].contains("timeout"));
+    }
+
+    use crate::paths::Paths;
+    use crate::store::DaemonStore;
+
+    #[test]
+    fn changing_relay_signs_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DaemonStore::new(Paths::new(dir.path().join("h"))).unwrap();
+        let mut cfg = store.config(); cfg.email = Some("v@m.com".into()); store.set_config(&cfg);
+        store.set_token(Some("t0k3n"));
+        assert!(super::switch_relay(&store, "http://10.0.0.9:8787"));
+        assert_eq!(store.config().relay, "http://10.0.0.9:8787");
+        assert_eq!(store.config().email, None, "an account of the old relay");
+        assert_eq!(store.token(), None);
+        // a broken address changes nothing
+        assert!(!super::switch_relay(&store, "ftp://x y"));
+        assert_eq!(store.config().relay, "http://10.0.0.9:8787");
     }
 }
