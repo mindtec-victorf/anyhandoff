@@ -40,6 +40,13 @@ pub async fn verify(base: &str, email: &str, code: &str) -> anyhow::Result<Strin
     Ok(v["token"].as_str().context("verify: no token")?.to_string())
 }
 
+/// What the relay at `base` says about itself (`GET /info`), within 5 s.
+pub async fn info(base: &str) -> anyhow::Result<proto::msg::RelayInfo> {
+    let r = reqwest::Client::builder().timeout(Duration::from_secs(5)).build()?.get(format!("{}/info", base.trim_end_matches('/'))).send().await?;
+    if !r.status().is_success() { bail!("info: {}", r.status()) }
+    Ok(r.json().await?)
+}
+
 pub async fn connect(base: &str, token: &str, keys: &KeyPair, status: Status) -> anyhow::Result<Session> {
     connect_with(base, token, keys, status, Timings::default().heartbeat_ms).await
 }

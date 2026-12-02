@@ -35,6 +35,8 @@ pub struct AppState {
     dist: Option<std::path::PathBuf>,
     public: Option<String>,
     limit: Arc<IpLimit>,
+    login: proto::msg::LoginBy,
+    restricted: bool,
 }
 
 pub const AUTH_PER_MINUTE: usize = 10;
@@ -65,12 +67,22 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<std::net::IpAddr>, behind_pro
 
 impl AppState {
     pub fn new(hub: Hub, auth: Auth, clock: Arc<dyn Fn() -> u64 + Send + Sync>) -> AppState {
-        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default() }
+        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default(), login: proto::msg::LoginBy::Host, restricted: false }
     }
 
     pub fn with_dist(mut self, dir: std::path::PathBuf) -> AppState { self.dist = Some(dir); self }
     /// The address the installer hands out instead of the request's `Host` (`HANDOFF_PUBLIC_URL`).
     pub fn with_public(mut self, url: String) -> AppState { self.public = Some(url); self }
+    /// How `/info` describes logging in: codes by e-mail or from whoever hosts the relay, and whether only a list
+    /// of addresses may log in.
+    pub fn with_login(mut self, login: proto::msg::LoginBy, restricted: bool) -> AppState { self.login = login; self.restricted = restricted; self }
+
+    /// What `/info` answers: this program and version, how codes arrive, whether login is restricted to a list, and
+    /// how many of the five programs `/download/` can serve.
+    pub fn info(&self) -> proto::msg::RelayInfo {
+        let programs = self.dist.as_ref().map_or(0, |d| crate::install::PROGRAMS.iter().filter(|p| d.join(p).is_file()).count());
+        proto::msg::RelayInfo { service: "handoff-relay".into(), version: env!("CARGO_PKG_VERSION").into(), login: self.login, restricted: self.restricted, programs }
+    }
 
     fn deliver(&self, outs: Vec<Out>) {
         let mut socks = self.socks.lock().unwrap();
@@ -130,6 +142,7 @@ pub fn router(state: AppState) -> Router {
         .merge(login)
         .route("/ws", get(ws))
         .route("/install", get(install))
+        .route("/info", get(|State(s): State<AppState>| async move { Json(s.info()) }))
         .route("/download/{name}", get(download))
         .with_state(state)
 }

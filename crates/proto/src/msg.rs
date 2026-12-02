@@ -41,6 +41,13 @@ pub enum PairState {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Person { pub email: Email, pub status: Status }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginBy { Email, Host }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RelayInfo { pub service: String, pub version: String, pub login: LoginBy, pub restricted: bool, pub programs: usize }
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MailItem { pub pkg: PkgId, pub from: Email, pub from_chat: String, pub kind: Kind, pub summary: Sealed, pub body: Sealed, pub at_ms: u64 }
 

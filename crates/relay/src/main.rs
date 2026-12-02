@@ -24,7 +24,8 @@ async fn main() -> anyhow::Result<()> {
     let mut auth = Auth::new(store.clone(), mailer);
     let allow = relay::auth::allow_list(std::env::var("HANDOFF_ALLOW").ok().as_deref(), public.is_some())?;
     if let Some(list) = &allow { auth = auth.with_allow(list) }
-    let mut state = AppState::new(Hub::new(Timings::default(), store), auth, clock);
+    let login = if std::env::var("HANDOFF_SMTP_URL").is_ok() { proto::msg::LoginBy::Email } else { proto::msg::LoginBy::Host };
+    let mut state = AppState::new(Hub::new(Timings::default(), store), auth, clock).with_login(login, allow.is_some());
     let dist = std::env::var_os("HANDOFF_DIST").map(std::path::PathBuf::from);
     if let Some(dir) = dist.clone() { state = state.with_dist(dir) }
     if let Some(url) = public.clone() { state = state.with_public(url) }

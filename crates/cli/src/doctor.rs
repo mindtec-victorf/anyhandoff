@@ -9,21 +9,30 @@ use crate::{next, open, send};
 pub enum ClaudeCheck { Missing, NotLoggedIn(String), Ok }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Facts { pub daemon: bool, pub relay: Option<(String, bool)>, pub email: Option<String>, pub claude: (PathBuf, ClaudeCheck), pub chats: usize }
+pub struct Facts { pub daemon: bool, pub relay: Option<(String, bool)>, pub relay_info: Option<proto::msg::RelayInfo>, pub email: Option<String>, pub claude: (PathBuf, ClaudeCheck), pub chats: usize }
 
 /// One `OK`/`PESSOA`/`ERRO <item>: <texto>` line per item, in the order daemon, relay, conta, claude, chats,
-/// and whether every line is `OK`. With the daemon down there is only the daemon line.
+/// and whether every line is `OK`. With the daemon down there is only the daemon line. A relay that described
+/// itself adds its version, where login codes arrive and whether only a list may log in.
 pub fn lines(f: &Facts) -> (Vec<String>, bool) {
     if !f.daemon { return (vec!["ERRO daemon: o handoffd não responde em 127.0.0.1:8788".into()], false) }
     let mut l = vec!["OK daemon: o handoffd responde".to_string()];
     l.push(match &f.relay {
-        Some((url, true)) => format!("OK relay: {url}"),
+        Some((url, true)) => match &f.relay_info {
+            Some(i) => format!("OK relay: {url} (handoff-relay {}, código {}{})", i.version,
+                if i.login == proto::msg::LoginBy::Email { "por e-mail" } else { "com quem hospeda" },
+                if i.restricted { ", só e-mails liberados" } else { "" }),
+            None => format!("OK relay: {url}"),
+        },
         Some((url, false)) => format!("ERRO relay: {url} não responde"),
         None => "PESSOA relay: nenhum relay configurado; peça o convite de instalação a quem hospeda o relay".into(),
     });
     l.push(match &f.email {
         Some(e) => format!("OK conta: {e}"),
-        None => "PESSOA conta: clique na bolinha e entre com seu e-mail; o código aparece para quem hospeda o relay".into(),
+        None => format!("PESSOA conta: clique na bolinha e entre com seu e-mail; {}", match f.relay_info.as_ref().map(|i| i.login) {
+            Some(proto::msg::LoginBy::Email) => "o código chega no seu e-mail",
+            _ => "o código aparece para quem hospeda o relay",
+        }),
     });
     let (bin, check) = &f.claude;
     l.push(match check {
@@ -52,7 +61,7 @@ pub async fn run() -> bool {
 async fn gather() -> Facts {
     let claude = (local::claude::current(), ClaudeCheck::Missing);
     let Ok(Ok(mut ws)) = tokio::time::timeout(Duration::from_secs(3), open()).await else {
-        return Facts { daemon: false, relay: None, email: None, claude, chats: 0 };
+        return Facts { daemon: false, relay: None, relay_info: None, email: None, claude, chats: 0 };
     };
     let email = async {
         send(&mut ws, &LocalReq::Conns).await.ok()?;
@@ -64,9 +73,11 @@ async fn gather() -> Facts {
         loop { if let LocalEvent::Chats { chats } = next(&mut ws).await.ok()? { return Some(chats.len()) } }
     };
     let chats = tokio::time::timeout(Duration::from_secs(30), chats).await.ok().flatten().unwrap_or(0);
-    let relay = match relay_url() { Some(u) => { let up = reachable(&u).await; Some((u, up)) } None => None };
+    let url = relay_url();
+    let relay_info = match &url { Some(u) => client::info(u).await.ok(), None => None };
+    let relay = match url { Some(u) => { let up = relay_info.is_some() || reachable(&u).await; Some((u, up)) } None => None };
     let check = probe(&claude.0).await;
-    Facts { daemon: true, relay, email, claude: (claude.0, check), chats }
+    Facts { daemon: true, relay, relay_info, email, claude: (claude.0, check), chats }
 }
 
 /// `HANDOFF_RELAY`, else the `relay` field of `config.json` in the Handoff folder.
@@ -119,7 +130,7 @@ mod tests {
     use super::*;
 
     fn good() -> Facts {
-        Facts { daemon: true, relay: Some(("http://192.168.15.14:8787".into(), true)), email: Some("predator@ifsolucoes.com".into()), claude: ("C:/u/.local/bin/claude.exe".into(), ClaudeCheck::Ok), chats: 2 }
+        Facts { daemon: true, relay: Some(("http://192.168.15.14:8787".into(), true)), relay_info: None, email: Some("predator@ifsolucoes.com".into()), claude: ("C:/u/.local/bin/claude.exe".into(), ClaudeCheck::Ok), chats: 2 }
     }
 
     #[test] fn all_good_is_ok() { let (l, ok) = lines(&good()); assert!(ok); assert!(l.iter().all(|x| x.starts_with("OK "))); assert!(l.iter().any(|x| x == "OK conta: predator@ifsolucoes.com")); }
@@ -128,4 +139,10 @@ mod tests {
     #[test] fn no_account_asks_a_person() { let (l, ok) = lines(&Facts { email: None, ..good() }); assert!(!ok); assert!(l.iter().any(|x| x.starts_with("PESSOA conta:"))); }
     #[test] fn claude_without_login_asks_a_person() { let (l, _) = lines(&Facts { claude: ("C:/u/.local/bin/claude.exe".into(), ClaudeCheck::NotLoggedIn("Please run /login".into())), ..good() }); assert!(l.iter().any(|x| x.starts_with("PESSOA claude:") && x.contains("/login"))); }
     #[test] fn missing_claude_and_no_chats_are_errors() { let (l, _) = lines(&Facts { claude: ("claude".into(), ClaudeCheck::Missing), chats: 0, ..good() }); assert!(l.iter().any(|x| x.starts_with("ERRO claude:"))); assert!(l.iter().any(|x| x.starts_with("PESSOA chats:"))); }
+    #[test] fn a_relay_that_describes_itself_says_where_codes_go() {
+        let info = proto::msg::RelayInfo { service: "handoff-relay".into(), version: "0.1.0".into(), login: proto::msg::LoginBy::Email, restricted: true, programs: 5 };
+        let (l, _) = lines(&Facts { relay_info: Some(info), email: None, ..good() });
+        assert!(l.contains(&"OK relay: http://192.168.15.14:8787 (handoff-relay 0.1.0, código por e-mail, só e-mails liberados)".to_string()), "{l:?}");
+        assert!(l.iter().any(|x| x.starts_with("PESSOA conta:") && x.ends_with("o código chega no seu e-mail")), "{l:?}");
+    }
 }
