@@ -59,7 +59,7 @@ pub enum Screen {
 pub enum Action {
     SetHost(bool), HostUp(String), HostFailed(String), Copied(String), Discard, KeepInMailbox,
     TrayClick, TrayRightClick, MenuContacts, SendTo(String), ChooseContact, ContactQuery(String), ContactMove(i32), ContactPick(usize), Back, DropHover(bool), DropFiles(Vec<String>), Blur, Accept, Ignore, Hover(bool), SetHue(f32), Pick(usize), Query(String), Tab(Tab), EndConn(String), OpenMail(String), DiscardMail(String),
-    MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), SetDnd(bool),
+    MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), LoginBack, SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
     /// "Procurar o Handoff na rede"; its answer: the relays found (none: ask for the invite).
     FindRelays, RelaysFound(Vec<String>), UseRelay(String), SetVisible(bool),
@@ -128,6 +128,19 @@ pub fn ago(at_ms: u64, now_ms: u64) -> String {
 
 /// The five colours, as the prototype offers them.
 pub const HUES: [(f32, &str); 5] = [(211.0, "Azul"), (145.0, "Verde"), (265.0, "Roxo"), (28.0, "Laranja"), (330.0, "Rosa")];
+
+/// What a login error tells the person to do, in Portuguese: the relay's `wrong_code`, `expired`,
+/// `too_many_attempts`, `not_allowed` and `too_soon` become instructions; any other error reads "Não deu certo: <error>".
+pub fn login_error_text(code: &str) -> String {
+    let known = [
+        ("wrong_code", "Código errado. Confira e tente de novo."),
+        ("expired", "O código venceu. Volte e peça outro."),
+        ("too_many_attempts", "Muitas tentativas. Volte e peça outro código."),
+        ("not_allowed", "Este e-mail não está liberado neste Handoff. Fale com quem hospeda."),
+        ("too_soon", "Espere 30 s antes de pedir outro código."),
+    ];
+    known.iter().find(|(k, _)| code.contains(&format!("\"{k}\""))).map_or_else(|| format!("Não deu certo: {code}"), |(_, t)| t.to_string())
+}
 
 pub fn empty_hint() -> &'static str { "Nenhum chat aberto — abra um e peça para rodar `handoff take`" }
 
@@ -218,7 +231,7 @@ impl Ui {
             LocalEvent::LoginError { code } if matches!(self.screen, Screen::Login { step: LoginStep::Email, .. }) && !code.starts_with("request_code:") => {
                 self.act(Action::FindRelays, now)
             }
-            LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(format!("Não deu certo: {code}")); } vec![] }
+            LocalEvent::LoginError { code } => { if let Screen::Login { error, .. } = &mut self.screen { *error = Some(login_error_text(&code)); } vec![] }
             LocalEvent::Directory { people } => { self.people = people; vec![] }
             LocalEvent::Pairing { pkg, peer: Some(peer), state } => {
                 if self.busy_with_request() { return vec![]; }
@@ -391,6 +404,10 @@ impl Ui {
                 if c.len() != 6 || !c.chars().all(|x| x.is_ascii_digit()) { *error = Some("O código tem 6 dígitos".into()); return vec![]; }
                 *code = c.clone(); *error = None;
                 vec![LocalReq::Code { email: email.clone(), code: c }]
+            }
+            Action::LoginBack => {
+                if let Screen::Login { step, code, error, .. } = &mut self.screen { *step = LoginStep::Email; code.clear(); *error = None; }
+                vec![]
             }
             Action::MenuSettings => { if !self.busy_with_request() { self.screen = Screen::Settings; } vec![] }
             Action::SetDnd(on) => { self.dnd = on; vec![LocalReq::SetDnd { on }] }
@@ -612,6 +629,26 @@ mod tests {
         u.act(Action::TrayClick, 1.0);
         assert_eq!(u.act(Action::LoginEmail("alice@".into()), 1.1), vec![]);
         assert!(matches!(&u.screen, Screen::Login { error: Some(e), .. } if e == "Digite um e-mail válido"));
+    }
+
+    #[test]
+    fn the_code_step_can_go_back_to_the_email() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        u.act(Action::LoginEmail("c@m.com".into()), 1.1);
+        u.on_event(LocalEvent::CodeSent, 1.2);
+        assert_eq!(u.act(Action::LoginBack, 1.3), vec![]);
+        assert!(matches!(&u.screen, Screen::Login { step: LoginStep::Email, email, error: None, .. } if email == "c@m.com"));
+    }
+
+    #[test]
+    fn login_errors_read_as_what_to_do() {
+        assert_eq!(login_error_text(r#"verify: 401 Unauthorized {"error":"wrong_code"}"#), "Código errado. Confira e tente de novo.");
+        assert_eq!(login_error_text(r#"verify: 401 Unauthorized {"error":"expired"}"#), "O código venceu. Volte e peça outro.");
+        assert!(login_error_text(r#"request_code: 403 Forbidden {"error":"not_allowed"}"#).contains("não está liberado"));
+        assert!(login_error_text(r#"request_code: 429 Too Many Requests {"error":"too_soon"}"#).contains("Espere"));
+        assert_eq!(login_error_text("o relay não respondeu em 15 s"), "Não deu certo: o relay não respondeu em 15 s");
     }
 
     #[test]

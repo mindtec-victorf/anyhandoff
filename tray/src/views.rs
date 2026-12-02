@@ -71,7 +71,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         Screen::PickChat { deadline, chats, .. } => pick(s, chats, *deadline),
         Screen::Panel { tab } => panel(s, *tab),
         Screen::Calling { peer, state, .. } => calling(s, peer, state),
-        Screen::Login { step, error, .. } => login(s, *step, error.as_deref()),
+        Screen::Login { step, email, error, .. } => login(s, *step, email, error.as_deref()),
         Screen::Compose { files, note, to, error } => compose(s, files, note, to, error.as_deref()),
         Screen::Settings => settings(s),
         Screen::Working { text: t, .. } => {
@@ -254,18 +254,26 @@ fn calling(s: &State, peer: &str, state: &proto::msg::PairState) -> El {
         .child(title(head).align(Align::Center).max_lines(1).mt(14.0)).child(line(peer.to_string(), type_::LABEL, grey()).mt(6.0)).child(small(status).mt(6.0)))
 }
 
-fn login(s: &State, step: LoginStep, error: Option<&str>) -> El {
-    let mut b = col().gap(10.0).child(title("Entrar"));
-    b = match step {
-        LoginStep::Email => b.child(small("Use o e-mail do trabalho"))
+/// The sign-in box: the e-mail step, or the code step, which names the address the code went to, takes the
+/// 6 digits in one large centred field, sends them by itself once all 6 are typed, and offers to change the e-mail.
+fn login(s: &State, step: LoginStep, email: &str, error: Option<&str>) -> El {
+    let code = |s: &mut State| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) };
+    let mut b = match step {
+        LoginStep::Email => col().gap(10.0).child(title("Entrar")).child(small("Use o e-mail do trabalho"))
             .child(text_input(&s.email, type_::BODY).key("email").single_line().color(Color::WHITE).placeholder("voce@empresa.com", grey())
                 .on_edit(|s: &mut State| &mut s.email).on_submit(|s: &mut State, _| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) }))
             .child(button("login-next", "Enviar código", true).on_press(|s: &mut State| { let e = s.email.text.clone(); s.act(Action::LoginEmail(e)) }))
             .child(text("Procurar o Handoff na rede").key("find-relays").font(type_::LABEL).color(blue()).on_press(|s: &mut State| s.act(Action::FindRelays))),
-        LoginStep::Code => b.child(small("Digite o código de 6 dígitos — chega por e-mail ou, na rede local, na janela do relay"))
-            .child(text_input(&s.code, type_::TITLE).key("code").single_line().color(Color::WHITE).placeholder("000000", grey())
-                .on_edit(|s: &mut State| &mut s.code).on_submit(|s: &mut State, _| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) }))
-            .child(button("login-next", "Entrar", true).on_press(|s: &mut State| { let c = s.code.text.clone(); s.act(Action::LoginCode(c)) })),
+        LoginStep::Code => col().gap(10.0).child(title("Confira seu e-mail"))
+            .child(small("Mandamos um código de 6 dígitos para"))
+            .child(line(email.to_string(), type_::BODY, Color::WHITE))
+            .child(field(text_input(&s.code, type_::TITLE).key("code").single_line().autofocus().align(Align::Center).w_full()
+                .color(Color::WHITE).placeholder("000000", grey())
+                .on_edit(|s: &mut State| &mut s.code)
+                .on_input_change(|s: &mut State, _| { let c = s.code.text.trim().to_string(); if c.len() == 6 && c.chars().all(|x| x.is_ascii_digit()) { s.act(Action::LoginCode(c)) } })
+                .on_submit(move |s: &mut State, _| code(s))))
+            .child(button("login-next", "Entrar", true).on_press(code))
+            .child(text("Usar outro e-mail").key("login-back").font(type_::LABEL).color(blue()).on_press(|s: &mut State| s.act(Action::LoginBack))),
     };
     if let Some(e) = error { b = b.child(text(e.to_string()).key("login-error").font(type_::LABEL).color(red())); }
     boxed(s, b)

@@ -62,7 +62,7 @@ pub struct State {
     last: Option<Shell>,
     saved: Contacts,
     /// The screen the text fields were last filled for.
-    kind: Option<std::mem::Discriminant<Screen>>,
+    kind: Option<(std::mem::Discriminant<Screen>, bool)>,
 }
 
 /// The particle cloud, the threads and the black hole, drawn in software and shown as images.
@@ -271,9 +271,10 @@ impl State {
         self.ui.screen = Screen::PinHint;
     }
 
-    /// A screen starts with its fields showing what the Ui holds (empty for a new one), never the last use's text.
+    /// A screen starts with its fields showing what the Ui holds (empty for a new one), never the last use's text;
+    /// the login's e-mail step and code step count as different screens.
     fn sync_edits(&mut self) {
-        let k = std::mem::discriminant(&self.ui.screen);
+        let k = (std::mem::discriminant(&self.ui.screen), matches!(self.ui.screen, Screen::Login { step: trayui::ui::LoginStep::Code, .. }));
         if self.kind == Some(k) { return }
         self.kind = Some(k);
         match &self.ui.screen {
