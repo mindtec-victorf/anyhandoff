@@ -21,7 +21,8 @@ async fn main() -> anyhow::Result<()> {
         _ => Arc::new(DevMailer),
     };
     let public = std::env::var("HANDOFF_PUBLIC_URL").ok();
-    let mut auth = Auth::new(store.clone(), mailer);
+    let cap = std::env::var("HANDOFF_MAX_CODES_DAY").ok().and_then(|v| v.parse().ok()).unwrap_or(relay::auth::DEFAULT_MAX_CODES_PER_DAY);
+    let mut auth = Auth::new(store.clone(), mailer).with_daily_cap(cap);
     let allow = relay::auth::allow_list(std::env::var("HANDOFF_ALLOW").ok().as_deref(), public.is_some())?;
     if let Some(list) = &allow { auth = auth.with_allow(list) }
     let login = if std::env::var("HANDOFF_SMTP_URL").is_ok() { proto::msg::LoginBy::Email } else { proto::msg::LoginBy::Host };
