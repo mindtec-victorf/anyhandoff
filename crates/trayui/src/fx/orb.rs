@@ -26,7 +26,7 @@ impl Orb {
     pub fn draw(&self, c: &mut Canvas, t: f32, k: f32) {
         let w = c.w as f32;
         let (half, r) = (w / 2.0, 86.0 * w / 240.0);
-        let (ry, rx) = (t * (0.35 + 0.5 * (1.0 - k)), 0.38f32);
+        let (ry, rx) = (spin(t, k), 0.38f32);
         let (cy, sy, cx, sx) = (ry.cos(), ry.sin(), rx.cos(), rx.sin());
         c.glow(half, half, r * 1.15, PALETTE[0], 0.22 * k);
         for p in &self.ps {
@@ -43,3 +43,7 @@ impl Orb {
         }
     }
 }
+
+/// The orb's turn around its vertical axis, in radians, at time `t` with gathering `k`: a steady 0.35 rad/s,
+/// plus up to 0.9 rad more while the particles gather, so the speed never depends on how long the clock has run.
+pub fn spin(t: f32, k: f32) -> f32 { 0.35 * t - 0.9 * (1.0 - k) }

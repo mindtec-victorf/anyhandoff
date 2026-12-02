@@ -153,6 +153,12 @@ mod tests {
     use super::*;
     use super::orb::Orb;
 
+    #[test] fn the_orb_turns_as_fast_late_as_early() {
+        let step = |t: f32| super::orb::spin(t + 0.05, 0.3) - super::orb::spin(t, 0.25);
+        assert!((step(1.0) - step(5000.0)).abs() < 1e-2, "{} vs {}", step(1.0), step(5000.0));
+        assert!(step(5000.0) < 0.2, "a frame of gathering turns little: {}", step(5000.0));
+    }
+
     #[test] fn a_dot_lights_its_center_and_fades_out() {
         let mut c = Canvas::new(32, 32); c.dot(16.0, 16.0, 8.0, [10, 132, 255], 1.0);
         assert!(c.alpha_at(16, 16) > 200 && c.alpha_at(16, 16 + 6) < c.alpha_at(16, 16) && c.alpha_at(0, 0) == 0);
