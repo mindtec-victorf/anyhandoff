@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::middleware::Next;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -33,11 +34,38 @@ pub struct AppState {
     /// Where `/download/` reads the programs from (`HANDOFF_DIST`); none = nothing to download.
     dist: Option<std::path::PathBuf>,
     public: Option<String>,
+    limit: Arc<IpLimit>,
+}
+
+pub const AUTH_PER_MINUTE: usize = 10;
+
+#[derive(Default)]
+pub struct IpLimit { hits: Mutex<HashMap<std::net::IpAddr, Vec<u64>>> }
+
+impl IpLimit {
+    /// Counts a request from `ip` at `now_ms`: true while `ip` made fewer than `AUTH_PER_MINUTE` in the minute
+    /// before, false (and not counted) after. Addresses with nothing in the last minute are forgotten.
+    pub fn allow(&self, ip: std::net::IpAddr, now_ms: u64) -> bool {
+        let mut hits = self.hits.lock().unwrap();
+        hits.retain(|_, t| { t.retain(|at| now_ms.saturating_sub(*at) < 60_000); !t.is_empty() });
+        let t = hits.entry(ip).or_default();
+        if t.len() >= AUTH_PER_MINUTE { return false }
+        t.push(now_ms);
+        true
+    }
+}
+
+/// The address a request came from: behind a proxy (a public relay), the last `X-Forwarded-For` entry, the one
+/// the proxy itself added; otherwise the TCP peer. `None` when neither is known.
+pub fn client_ip(headers: &HeaderMap, peer: Option<std::net::IpAddr>, behind_proxy: bool) -> Option<std::net::IpAddr> {
+    if !behind_proxy { return peer }
+    headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).last()
+        .and_then(|ip| ip.trim().parse().ok())
 }
 
 impl AppState {
     pub fn new(hub: Hub, auth: Auth, clock: Arc<dyn Fn() -> u64 + Send + Sync>) -> AppState {
-        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None }
+        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default() }
     }
 
     pub fn with_dist(mut self, dir: std::path::PathBuf) -> AppState { self.dist = Some(dir); self }
@@ -83,10 +111,23 @@ pub async fn answer_discovery(sock: tokio::net::UdpSocket) {
     }
 }
 
+/// Answers `too_many_requests` (429) to an address past `AUTH_PER_MINUTE` login requests in a minute; passes the
+/// rest on.
+async fn limited(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    let peer = req.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+    match client_ip(req.headers(), peer, s.public.is_some()) {
+        Some(ip) if !s.limit.allow(ip, (s.clock)()) => fail(StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
+        _ => next.run(req).await,
+    }
+}
+
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let login = Router::new()
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), limited));
+    Router::new()
+        .merge(login)
         .route("/ws", get(ws))
         .route("/install", get(install))
         .route("/download/{name}", get(download))
@@ -104,7 +145,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
             ticker.deliver(outs);
         }
     });
-    axum::serve(listener, router(state)).await?;
+    axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
@@ -172,4 +213,32 @@ async fn session(s: AppState, email: String, sock: WebSocket) {
     s.deliver(outs);
     s.socks.lock().unwrap().remove(&sid);
     writer.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use axum::http::HeaderMap;
+
+    use super::{AUTH_PER_MINUTE, IpLimit, client_ip};
+
+    #[test]
+    fn an_address_is_cut_after_the_minute_quota_and_let_back_later() {
+        let (l, a, b): (IpLimit, IpAddr, IpAddr) = (IpLimit::default(), "1.2.3.4".parse().unwrap(), "5.6.7.8".parse().unwrap());
+        for _ in 0..AUTH_PER_MINUTE { assert!(l.allow(a, 1_000)) }
+        assert!(!l.allow(a, 2_000));
+        assert!(l.allow(b, 2_000), "others are not affected");
+        assert!(l.allow(a, 61_001));
+    }
+
+    #[test]
+    fn behind_a_proxy_only_the_entry_it_added_counts() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "6.6.6.6, 9.9.9.9".parse().unwrap());
+        let peer = Some("10.0.0.2".parse().unwrap());
+        assert_eq!(client_ip(&h, peer, true), Some("9.9.9.9".parse().unwrap()));
+        assert_eq!(client_ip(&h, peer, false), peer, "a relay facing the network trusts no header");
+        assert_eq!(client_ip(&HeaderMap::new(), peer, true), None);
+    }
 }
