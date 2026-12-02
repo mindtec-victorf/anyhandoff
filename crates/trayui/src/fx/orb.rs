@@ -44,6 +44,6 @@ impl Orb {
     }
 }
 
-/// The orb's turn around its vertical axis, in radians, at time `t` with gathering `k`: a steady 0.35 rad/s,
-/// plus up to 0.9 rad more while the particles gather, so the speed never depends on how long the clock has run.
+/// The orb's turn around its vertical axis, in radians, at time `t` (seconds) with gathering `k` (0 spread,
+/// 1 sphere): `0.35·t − 0.9·(1 − k)`, a steady 0.35 rad/s plus a further 0.9 rad as `k` goes from 0 to 1.
 pub fn spin(t: f32, k: f32) -> f32 { 0.35 * t - 0.9 * (1.0 - k) }
