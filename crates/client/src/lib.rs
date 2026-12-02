@@ -44,8 +44,17 @@ pub async fn connect(base: &str, token: &str, keys: &KeyPair, status: Status) ->
     connect_with(base, token, keys, status, Timings::default().heartbeat_ms).await
 }
 
-/// As `connect`, with the heartbeat interval spelled out (tests run the relay on short timings).
+/// As `connect`, with the heartbeat interval spelled out (tests run the relay on short timings). Every beat sends a
+/// `Heartbeat` and a WebSocket ping; the session ends (its `rx` closes) when nothing at all, not even a pong, arrives
+/// for 10 beats or 30 s, whichever is longer, so a connection left dead by a network change is noticed and the caller
+/// reconnects, while a 20 MiB package still has 30 s to arrive.
 pub async fn connect_with(base: &str, token: &str, keys: &KeyPair, status: Status, heartbeat_ms: u64) -> anyhow::Result<Session> {
+    let silence = Duration::from_millis(10 * heartbeat_ms).max(Duration::from_secs(30));
+    open_session(base, token, keys, status, heartbeat_ms, silence).await
+}
+
+/// The session behind `connect_with`, ending after `silence` with nothing received.
+async fn open_session(base: &str, token: &str, keys: &KeyPair, status: Status, heartbeat_ms: u64, silence: Duration) -> anyhow::Result<Session> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let mut req = format!("{}/ws", http_to_ws(base)).into_client_request()?;
     req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
@@ -64,7 +73,10 @@ pub async fn connect_with(base: &str, token: &str, keys: &KeyPair, status: Statu
         loop {
             let msg = tokio::select! {
                 m = out_rx.recv() => match m { Some(m) => m, None => break },
-                _ = beat.tick() => ClientMsg::Heartbeat,
+                _ = beat.tick() => {
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break }
+                    ClientMsg::Heartbeat
+                }
             };
             let Ok(text) = serde_json::to_string(&msg) else { continue };
             if sink.send(Message::Text(text.into())).await.is_err() { break }
@@ -72,7 +84,7 @@ pub async fn connect_with(base: &str, token: &str, keys: &KeyPair, status: Statu
         let _ = sink.close().await;
     });
     tokio::spawn(async move {
-        while let Some(Ok(m)) = stream.next().await {
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(silence, stream.next()).await {
             let Message::Text(t) = m else { continue };
             let Ok(msg) = serde_json::from_str::<ServerMsg>(&t) else { continue };
             if in_tx.send(msg).await.is_err() { break }
@@ -83,7 +95,40 @@ pub async fn connect_with(base: &str, token: &str, keys: &KeyPair, status: Statu
 
 #[cfg(test)]
 mod tests {
-    use super::http_to_ws;
+    use std::time::Duration;
+
+    use futures_util::StreamExt;
+    use proto::msg::Status;
+    use proto::seal::KeyPair;
+
+    use super::{http_to_ws, open_session};
+
+    /// A WebSocket server on a free port; `alive` keeps reading the socket (so it answers pings), otherwise it
+    /// reads only the Hello and then neither reads nor writes, as a peer behind a network that went away.
+    async fn server(alive: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let _hello = ws.next().await;
+            if alive { while ws.next().await.is_some() {} } else { tokio::time::sleep(Duration::from_secs(60)).await; drop(ws) }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn a_silent_relay_ends_the_session() {
+        let mut s = open_session(&server(false).await, "t", &KeyPair::generate(), Status::Available, 50, Duration::from_millis(500)).await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), s.rx.recv()).await;
+        assert!(matches!(ended, Ok(None)), "the session must close by itself: {ended:?}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_relay_that_answers_pings_keeps_the_session() {
+        let mut s = open_session(&server(true).await, "t", &KeyPair::generate(), Status::Available, 50, Duration::from_millis(500)).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(600), s.rx.recv()).await.is_err(), "still open after twelve beats");
+    }
 
     #[test]
     fn http_becomes_ws() {
