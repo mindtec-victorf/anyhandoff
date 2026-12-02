@@ -41,39 +41,27 @@ pub fn color() -> bool {
 
 fn paint(color: bool, sgr: &str, t: &str) -> String { if color { format!("\x1b[{sgr}m{t}\x1b[0m") } else { t.to_string() } }
 
-/// The Handoff orb (the tray's particle sphere at rest) as `rows` lines of text, two pixels per character
-/// cell. In colour each cell is a half block with the top pixel as foreground and the bottom one as background;
-/// without colour, a character whose density follows the light of both pixels.
+/// The Handoff orb (the tray's particle sphere at rest) as `rows` lines of `2 × rows` characters: each cell
+/// stands for a patch of the sphere twice as tall as wide, drawn with a character from ` .:-=+*#%@` as dense as
+/// the patch is lit, in the patch's own colour when `color`.
 pub fn orb(rows: u32, color: bool) -> Vec<String> {
     const SS: u32 = 4;
-    let side = rows * 2;
-    let mut c = Canvas::new(side * SS, side * SS);
+    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    let cols = rows * 2;
+    let side = cols * SS;
+    let mut c = Canvas::new(side, side);
     Orb::new(7).draw(&mut c, 1.1, 1.0);
-    let px = |x: u32, y: u32| {
+    (0..rows).map(|row| (0..cols).map(|x| {
         let mut sum = [0u32; 4];
-        for dy in 0..SS { for dx in 0..SS {
-            let i = (((y * SS + dy) * side * SS + x * SS + dx) * 4) as usize;
+        for dy in 0..SS * 2 { for dx in 0..SS {
+            let i = (((row * SS * 2 + dy) * side + x * SS + dx) * 4) as usize;
             for k in 0..4 { sum[k] += c.rgba[i + k] as u32 }
         } }
-        if sum[3] == 0 { return [0, 0, 0, 0] }
-        let a = sum[3] as f32 / (SS * SS * 255) as f32;
-        let light = (a * 1.8).min(1.0).powf(0.45);
-        let c = |v: u32| (v as f32 / sum[3] as f32 * 255.0 * light).min(255.0) as u8;
-        [c(sum[0]), c(sum[1]), c(sum[2]), (light * 255.0) as u8]
-    };
-    (0..rows).map(|row| (0..side).map(|x| {
-        let (t, b) = (px(x, row * 2), px(x, row * 2 + 1));
-        let lit = |p: [u8; 4]| p[3] > 24;
-        if !color {
-            let light = (t[3] as u32 + b[3] as u32) / 2;
-            return [' ', '.', ':', '+', '*', '#', '@'][(light as usize * 7 / 256).min(6)].to_string();
-        }
-        match (lit(t), lit(b)) {
-            (false, false) => " ".to_string(),
-            (true, false) => format!("\x1b[38;2;{};{};{}m▀\x1b[0m", t[0], t[1], t[2]),
-            (false, true) => format!("\x1b[38;2;{};{};{}m▄\x1b[0m", b[0], b[1], b[2]),
-            (true, true) => format!("\x1b[38;2;{};{};{};48;2;{};{};{}m▀\x1b[0m", t[0], t[1], t[2], b[0], b[1], b[2]),
-        }
+        let light = (sum[3] as f32 / (SS * SS * 2 * 255) as f32 * 1.8).min(1.0).powf(0.6);
+        let ch = RAMP[((light * RAMP.len() as f32) as usize).min(RAMP.len() - 1)];
+        if !color || ch == ' ' { return ch.to_string() }
+        let v = |k: usize| (sum[k] as f32 / sum[3] as f32 * 255.0).min(255.0) as u8;
+        format!("\x1b[38;2;{};{};{}m{ch}\x1b[0m", v(0), v(1), v(2))
     }).collect()).collect()
 }
 
@@ -99,10 +87,10 @@ pub fn header(f: &Facts, color: bool) -> String {
         side.push(String::new());
         side.push(paint(color, "33", &format!("▲ o instalador não funciona: faltam {} de 5 programas em {}", missing.len(), f.dist.map_or("HANDOFF_DIST (não definido)".into(), |d| d.display().to_string()))));
     }
-    let art = orb(9, color);
+    let art = orb(10, color);
     let mut out = String::from("\n");
     for i in 0..art.len().max(side.len()) {
-        out.push_str(&format!("  {}   {}\n", art.get(i).map_or(" ".repeat(18), |s| s.clone()), side.get(i).map_or("", |s| s.as_str())));
+        out.push_str(&format!("  {}   {}\n", art.get(i).map_or(" ".repeat(20), |s| s.clone()), side.get(i).map_or("", |s| s.as_str())));
     }
     out.push_str(&format!("\n  {}\n", dim(&"─".repeat(72))));
     out
@@ -114,15 +102,15 @@ pub fn line(hms: (u32, u32, u32), ev: &Event, color: bool) -> String {
     let (mark, sgr, text) = match ev {
         Event::Online(e) => ("●", "32", format!("{e} conectou")),
         Event::Offline(e) => ("○", "2", format!("{e} saiu")),
-        Event::CodeSent(e) => ("✉", "36", format!("código enviado para {e}")),
-        Event::Code { email, code } => ("✉", "36", format!("código de {email}   {}", paint(color, "1", &code.chars().map(String::from).collect::<Vec<_>>().join(" ")))),
-        Event::LoggedIn(e) => ("✓", "32", format!("{e} entrou")),
-        Event::Refused { email, why } => ("✕", "31", format!("{email} recusado: {why}")),
-        Event::Calling { from, to } => ("⇢", "34", format!("{from} chamou {to}")),
-        Event::Paired { a, b } => ("⇄", "35", format!("{a} e {b} pareados")),
-        Event::Package { from, to, bytes } => ("→", "34", format!("pacote {from} → {to}  {}", size(*bytes))),
-        Event::Text { from, to } => ("›", "2", format!("{from} → {to}")),
-        Event::Ended { by } => ("─", "2", format!("{by} encerrou uma conexão")),
+        Event::CodeSent(e) => ("»", "36", format!("código enviado para {e}")),
+        Event::Code { email, code } => ("»", "36", format!("código de {email}   {}", paint(color, "1", &code.chars().map(String::from).collect::<Vec<_>>().join(" ")))),
+        Event::LoggedIn(e) => ("√", "32", format!("{e} entrou")),
+        Event::Refused { email, why } => ("×", "31", format!("{email} recusado: {why}")),
+        Event::Calling { from, to } => ("→", "34", format!("{from} chamou {to}")),
+        Event::Paired { a, b } => ("↔", "35", format!("{a} e {b} pareados")),
+        Event::Package { from, to, bytes } => ("►", "34", format!("pacote {from} → {to}  {}", size(*bytes))),
+        Event::Text { from, to } => ("·", "2", format!("{from} → {to}")),
+        Event::Ended { by } => ("–", "2", format!("{by} encerrou uma conexão")),
         Event::Limited(ip) => ("▲", "33", format!("{ip} passou do limite de logins por minuto")),
     };
     format!("  {}  {}  {text}", paint(color, "2", &format!("{:02}:{:02}:{:02}", hms.0, hms.1, hms.2)), paint(color, sgr, mark))
@@ -171,7 +159,7 @@ mod tests {
     #[test]
     fn a_code_line_is_easy_to_read_out() {
         let l = line((9, 5, 3), &Event::Code { email: "ana@m.com".into(), code: "482917".into() }, false);
-        assert_eq!(l, "  09:05:03  ✉  código de ana@m.com   4 8 2 9 1 7");
+        assert_eq!(l, "  09:05:03  »  código de ana@m.com   4 8 2 9 1 7");
         assert!(line((0, 0, 0), &Event::Package { from: "a".into(), to: "b".into(), bytes: 3 * 1024 * 1024 }, false).ends_with("3.0 MB"));
     }
 }
