@@ -20,7 +20,7 @@ pub struct PackageBody { pub message: String, pub files: Vec<FileBlob> }
 pub struct LocalChat { pub name: String, pub session_id: String, pub busy: bool, #[serde(default)] pub app: bool }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct ConnView { pub id: String, pub peer: String, pub peer_chat: String, pub my_chat: String }
+pub struct ConnView { pub id: String, pub peer: String, pub peer_chat: String, pub my_chat: String, #[serde(default)] pub code: String }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MailView { pub pkg: String, pub from: String, pub from_chat: String, pub kind: Kind, pub summary: String, pub at_ms: u64 }
@@ -57,13 +57,14 @@ pub enum LocalReq {
     Conns,
     Take { from: Option<String>, my_chat: String },
     Ping { conn: String },
+    SetPaused { on: bool },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum LocalEvent {
     /// `visible`: shown in colleagues' directory ("Aparecer nas sugestões da empresa").
-    State { email: Option<String>, dnd: bool, conns: Vec<ConnView>, mailbox: usize, #[serde(default = "yes")] visible: bool },
+    State { email: Option<String>, dnd: bool, conns: Vec<ConnView>, mailbox: usize, #[serde(default = "yes")] visible: bool, #[serde(default)] paused: bool },
     CodeSent,
     LoginError { code: String },
     Incoming { pkg: String, from: String, from_chat: String, kind: Kind, summary: String, files: usize, from_mailbox: bool },

@@ -62,7 +62,7 @@ pub enum Action {
     MenuNewSend, MenuSettings, MenuSignOut, MenuSignIn, LoginEmail(String), LoginCode(String), LoginBack, SetDnd(bool),
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
     /// "Procurar o Handoff na rede"; its answer: the relays found (none: ask for the invite).
-    FindRelays, RelaysFound(Vec<String>), UseRelay(String), SetVisible(bool),
+    FindRelays, RelaysFound(Vec<String>), UseRelay(String), SetVisible(bool), SetPaused(bool),
 }
 
 /// What the asking side reads when its pairing ends.
@@ -168,13 +168,14 @@ pub struct Ui {
     pub people: Vec<Person>,
     /// Whether this PC shows up in its colleagues' list ("Aparecer nas sugestões da empresa").
     pub visible: bool,
+    pub paused: bool,
     /// The app should look for relays on the network (it runs the search, then `RelaysFound`).
     pub scan: bool,
 }
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None, people: vec![], visible: true, scan: false }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None, people: vec![], visible: true, paused: false, scan: false }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -219,9 +220,9 @@ impl Ui {
 
     pub fn on_event(&mut self, ev: LocalEvent, now: f64) -> Vec<LocalReq> {
         match ev {
-            LocalEvent::State { email, dnd, conns, mailbox, visible } => {
+            LocalEvent::State { email, dnd, conns, mailbox, visible, paused } => {
                 let signed_in = email.clone().filter(|_| matches!(self.screen, Screen::Login { .. }));
-                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox; self.visible = visible;
+                self.email = email; self.dnd = dnd; self.conns = conns; self.mailbox_count = mailbox; self.visible = visible; self.paused = paused;
                 if let Some(e) = signed_in { self.pill(format!("Entrou como {e}"), now); }
                 vec![]
             }
@@ -440,6 +441,7 @@ impl Ui {
             Action::RelaysFound(urls) => { self.screen = Screen::FoundRelays { urls }; vec![] }
             Action::UseRelay(url) => { self.login_screen(); vec![LocalReq::SetRelay { url }] }
             Action::SetVisible(on) => { self.visible = on; vec![LocalReq::SetVisible { visible: on }] }
+            Action::SetPaused(on) => { self.paused = on; vec![LocalReq::SetPaused { on }] }
         }
     }
 
@@ -481,7 +483,7 @@ mod tests {
     fn online() -> Ui {
         let mut u = Ui::new(Contacts::default());
         u.connected(true);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false }, 0.0);
         u
     }
     fn is_accept(r: &LocalReq) -> bool { matches!(r, LocalReq::Accept { .. }) }
@@ -569,12 +571,12 @@ mod tests {
         let mut u = Ui::new(Contacts::default());
         assert_eq!(u.tray(), TrayState::Out);
         u.connected(true);
-        let conn = local::ConnView { id: "k".into(), peer: "v@m.com".into(), peer_chat: "x".into(), my_chat: "y".into() };
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn.clone()], mailbox: 2, visible: true }, 0.0);
+        let conn = local::ConnView { id: "k".into(), peer: "v@m.com".into(), peer_chat: "x".into(), my_chat: "y".into(), code: String::new() };
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn.clone()], mailbox: 2, visible: true, paused: false }, 0.0);
         assert_eq!(u.tray(), TrayState::Mail);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn], mailbox: 0, visible: true }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![conn], mailbox: 0, visible: true, paused: false }, 0.0);
         assert_eq!(u.tray(), TrayState::Live);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 0.0);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false }, 0.0);
         assert_eq!(u.tray(), TrayState::Idle);
     }
 
@@ -661,7 +663,7 @@ mod tests {
         assert!(matches!(u.screen, Screen::Login { step: LoginStep::Code, .. }));
         assert_eq!(u.act(Action::LoginCode("12345".into()), 1.3), vec![], "five digits is not a code");
         assert_eq!(u.act(Action::LoginCode("123456".into()), 1.4), vec![LocalReq::Code { email: "c@m.com".into(), code: "123456".into() }]);
-        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true }, 1.5);
+        u.on_event(LocalEvent::State { email: Some("c@m.com".into()), dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false }, 1.5);
         assert!(matches!(&u.screen, Screen::Pill { text, .. } if text == "Entrou como c@m.com"));
     }
 
@@ -1064,6 +1066,8 @@ mod tests {
         assert!(u.visible);
         assert_eq!(u.act(Action::SetVisible(false), 1.0), vec![LocalReq::SetVisible { visible: false }]);
         assert!(!u.visible);
+        assert_eq!(u.act(Action::SetPaused(true), 1.0), vec![LocalReq::SetPaused { on: true }]);
+        assert!(u.paused);
     }
 
     #[test]

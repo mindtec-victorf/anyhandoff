@@ -17,10 +17,12 @@ impl Default for Config { fn default() -> Self { Config { relay: "http://127.0.0
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ConnLink { pub conn: Conn, pub my_chat: String,
     /// The chat's session id: a renamed chat is still found (links from before it have none).
-    #[serde(default)] pub my_chat_id: String }
+    #[serde(default)] pub my_chat_id: String,
+    #[serde(default)] pub peer_key: String,
+    #[serde(default)] pub last_at: u64 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String>, #[serde(default)] pub hidden: bool }
+pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String>, #[serde(default)] pub hidden: bool, #[serde(default)] pub paused: bool }
 
 #[derive(Clone)]
 pub struct DaemonStore { pub paths: Paths }

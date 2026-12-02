@@ -57,7 +57,9 @@ impl Gate {
 
     fn seal_and_send(&mut self, o: Outgoing, key: &str) -> Vec<Action> {
         let body = serde_json::to_vec(&o.body).expect("package body json");
-        let (Ok(summary), Ok(body)) = (seal(key, o.summary.as_bytes()), seal(key, &body)) else {
+        let at = self.stamp();
+        let sealed = (seal(&self.keys, key, &super::pkg_ctx(&o.pkg, "summary"), at, o.summary.as_bytes()), seal(&self.keys, key, &super::pkg_ctx(&o.pkg, "body"), at, &body));
+        let (Ok(summary), Ok(body)) = sealed else {
             self.origin.remove(&o.pkg);
             return vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })];
         };
@@ -93,6 +95,8 @@ impl Gate {
         out
     }
 
+    /// A pairing's progress, shown in the app; once paired, both sides keep the link, the asker trusting the key it
+    /// sealed the request to and the accepter the key that sealed the request, and the asking chat hears the outcome.
     pub(crate) fn pairing_update(&mut self, pkg: String, state: PairState) -> Vec<Action> {
         let peer = self.origin.get(&pkg).map(|(_, p)| p.clone());
         let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), peer, state: state.clone() })];
@@ -107,7 +111,9 @@ impl Gate {
         if let PairState::Paired { conn } = &state {
             // either side of the pairing keeps the link: the asker under its asking chat, the accepter under its chosen chat
             let mine = self.origin.get(&pkg).map(|(c, _)| c.clone()).or_else(|| self.accepted.get(&pkg).cloned());
-            if let Some(my_chat) = mine { self.link(conn.clone(), my_chat); out.push(Action::Ui(self.state_event())); }
+            let key = self.received.get(&pkg).map(|r| r.key.clone())
+                .or_else(|| self.origin.get(&pkg).and_then(|(_, peer)| self.pubkeys.get(peer).cloned())).unwrap_or_default();
+            if let Some(my_chat) = mine { self.link(conn.clone(), my_chat, key); out.push(Action::Ui(self.state_event())); }
             if let Some(chat) = self.accepted.remove(&pkg) { out.extend(self.deliver_received(&pkg, &chat, Some(conn))); }
         }
         if let (Some(text), Some((chat, _))) = (final_text, self.origin.get(&pkg).cloned()) {
@@ -146,9 +152,10 @@ mod tests {
         assert!(out.contains(&Action::Relay(ClientMsg::PubkeyOf { email: "c@m.com".into() })));
         assert!(sent(&out).is_none());
         let out = with_key(&mut g, &dest);
-        let Some(ClientMsg::Send { kind, from_chat, summary, .. }) = sent(&out) else { panic!("{out:?}") };
+        let Some(ClientMsg::Send { pkg, kind, from_chat, summary, .. }) = sent(&out) else { panic!("{out:?}") };
         assert_eq!((*kind, from_chat.as_str()), (Kind::Pairing, "Docs FA"));
-        assert_eq!(open(&dest, summary).unwrap(), b"Vamos colaborar");
+        let opened = open(&dest, summary, &format!("pkg:{pkg}:summary")).unwrap();
+        assert_eq!((opened.data.as_slice(), opened.from), (b"Vamos colaborar".as_slice(), g.keys.public_b64()));
     }
 
     #[test]
@@ -206,9 +213,9 @@ mod tests {
         let dest = KeyPair::generate();
         g.on_local(LocalReq::SendLoose { to: "c@m.com".into(), message: "x".repeat(200), files: vec![] });
         let out = with_key(&mut g, &dest);
-        let Some(ClientMsg::Send { kind, summary, .. }) = sent(&out) else { panic!() };
+        let Some(ClientMsg::Send { pkg, kind, summary, .. }) = sent(&out) else { panic!() };
         assert_eq!(*kind, Kind::Loose);
-        assert_eq!(open(&dest, summary).unwrap().len(), 80);
+        assert_eq!(open(&dest, summary, &format!("pkg:{pkg}:summary")).unwrap().data.len(), 80);
     }
 
     #[test]

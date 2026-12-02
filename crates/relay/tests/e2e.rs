@@ -64,10 +64,10 @@ async fn alice_pairs_with_bob_and_they_chat() {
 
     let cpub = pubkey_of(&mut v, "c@m.com").await;
     v.tx.send(ClientMsg::Send { pkg: "p1".into(), to: "c@m.com".into(), kind: Kind::Pairing, from_chat: "Docs FA".into(),
-        summary: seal(&cpub, b"Vamos colaborar").unwrap(), body: seal(&cpub, b"{}").unwrap() }).await.unwrap();
+        summary: seal(&vk, &cpub, "pkg:p1:summary", 1, b"Vamos colaborar").unwrap(), body: seal(&vk, &cpub, "pkg:p1:body", 1, b"{}").unwrap() }).await.unwrap();
 
     let summary = wait(&mut c, |m| match m { ServerMsg::Incoming { summary, .. } => Some(summary.clone()), _ => None }).await;
-    assert_eq!(open(&ck, &summary).unwrap(), b"Vamos colaborar");
+    assert_eq!(open(&ck, &summary, "pkg:p1:summary").unwrap().data, b"Vamos colaborar");
     for stage in [Stage::Delivered, Stage::OnScreen] { c.tx.send(ClientMsg::Receipt { pkg: "p1".into(), stage }).await.unwrap(); }
     c.tx.send(ClientMsg::Accept { pkg: "p1".into(), chat: "Telas do FA".into() }).await.unwrap();
 
@@ -77,9 +77,10 @@ async fn alice_pairs_with_bob_and_they_chat() {
     assert_eq!((conn.a_chat.as_str(), conn.b_chat.as_str()), ("Docs FA", "Telas do FA"));
 
     let vpub = pubkey_of(&mut c, "v@m.com").await;
-    v.tx.send(ClientMsg::Peer { conn: conn.id.clone(), text: seal(&cpub, "Botão fixo?".as_bytes()).unwrap() }).await.unwrap();
+    v.tx.send(ClientMsg::Peer { conn: conn.id.clone(), text: seal(&vk, &cpub, &format!("peer:{}", conn.id), 2, "Botão fixo?".as_bytes()).unwrap() }).await.unwrap();
     let text = wait(&mut c, |m| match m { ServerMsg::Peer { text, .. } => Some(text.clone()), _ => None }).await;
-    assert_eq!(open(&ck, &text).unwrap(), "Botão fixo?".as_bytes());
+    let opened = open(&ck, &text, &format!("peer:{}", conn.id)).unwrap();
+    assert_eq!((opened.data.as_slice(), opened.from), ("Botão fixo?".as_bytes(), vk.public_b64()));
     assert!(!vpub.is_empty());
 
     c.tx.send(ClientMsg::End { conn: conn.id.clone() }).await.unwrap();
@@ -96,7 +97,7 @@ async fn ignoring_the_box_ends_in_no_answer() {
     let mut c = login(&base, &mail, "c@m.com", &ck).await;
     let cpub = pubkey_of(&mut v, "c@m.com").await;
     v.tx.send(ClientMsg::Send { pkg: "p1".into(), to: "c@m.com".into(), kind: Kind::Pairing, from_chat: "x".into(),
-        summary: seal(&cpub, b"s").unwrap(), body: seal(&cpub, b"b").unwrap() }).await.unwrap();
+        summary: seal(&vk, &cpub, "pkg:p1:summary", 1, b"s").unwrap(), body: seal(&vk, &cpub, "pkg:p1:body", 1, b"b").unwrap() }).await.unwrap();
     wait(&mut c, |m| matches!(m, ServerMsg::Incoming { .. }).then_some(())).await;
     c.tx.send(ClientMsg::Receipt { pkg: "p1".into(), stage: Stage::OnScreen }).await.unwrap();
     let no_answer = |m: &ServerMsg| matches!(m, ServerMsg::Pairing { state: PairState::Failed { reason: FailReason::NoAnswer, .. }, .. }).then_some(());
@@ -110,7 +111,7 @@ async fn send_loose(base: &str, mail: &Capture, size: usize) -> (client::Session
     let c = login(base, mail, "c@m.com", &ck).await;
     let cpub = pubkey_of(&mut v, "c@m.com").await;
     v.tx.send(ClientMsg::Send { pkg: "big".into(), to: "c@m.com".into(), kind: Kind::Loose, from_chat: "x".into(),
-        summary: seal(&cpub, b"s").unwrap(), body: proto::seal::Sealed("b".repeat(size)) }).await.unwrap();
+        summary: seal(&vk, &cpub, "pkg:big:summary", 1, b"s").unwrap(), body: proto::seal::Sealed("b".repeat(size)) }).await.unwrap();
     (v, c)
 }
 

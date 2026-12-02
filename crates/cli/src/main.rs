@@ -44,7 +44,7 @@ pub fn pairing_line(s: &PairState) -> String {
     }
 }
 
-const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | doctor | dnd on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>\n      handoff ping <conn>";
+const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | doctor | dnd on|off | pause on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>\n      handoff ping <conn>";
 
 /// The chat-side commands, as the daemon request they become.
 pub fn request(a: &[&str]) -> Result<LocalReq, String> {
@@ -146,10 +146,13 @@ async fn next(ws: &mut Ws) -> anyhow::Result<LocalEvent> {
 }
 
 fn print_state(e: &LocalEvent) {
-    if let LocalEvent::State { email, dnd, conns, mailbox, .. } = e {
-        println!("Conta: {}{}", email.as_deref().unwrap_or("(não entrou)"), if *dnd { " · não perturbe" } else { "" });
+    if let LocalEvent::State { email, dnd, conns, mailbox, paused, .. } = e {
+        println!("Conta: {}{}{}", email.as_deref().unwrap_or("(não entrou)"), if *dnd { " · não perturbe" } else { "" }, if *paused { " · mensagens pausadas" } else { "" });
         println!("Conexões: {} de 3 · caixa postal: {mailbox}", conns.len());
-        for c in conns { println!("  {} · {} ({}) ↔ {}", c.id, c.peer, c.peer_chat, c.my_chat); }
+        for c in conns {
+            let code = if c.code.is_empty() { String::new() } else { format!(" · código {}", c.code) };
+            println!("  {} · {} ({}) ↔ {}{code}", c.id, c.peer, c.peer_chat, c.my_chat);
+        }
     }
 }
 
@@ -258,6 +261,11 @@ async fn main() {
             send(&mut ws, &LocalReq::SetDnd { on: on == "on" }).await?;
             loop { let e = next(&mut ws).await?; if matches!(e, LocalEvent::State { .. }) { print_state(&e); return Ok(()) } }
         }.await,
+        ["pause", on @ ("on" | "off")] => async {
+            let mut ws = open().await?;
+            send(&mut ws, &LocalReq::SetPaused { on: on == "on" }).await?;
+            loop { let e = next(&mut ws).await?; if matches!(e, LocalEvent::State { .. }) { print_state(&e); return Ok(()) } }
+        }.await,
         ref a => match request(a) { Ok(req) => run(req).await, Err(u) => { eprintln!("{u}"); std::process::exit(2) } },
     };
     if let Err(e) = r { eprintln!("{e}"); std::process::exit(1) }
@@ -309,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_state_broadcast_answers_only_end() {
-        let st = LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true };
+        let st = LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false };
         assert!(answers(&LocalReq::End { conn: "k1".into() }, &st));
         assert!(!answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &st));
         assert!(answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &LocalEvent::PeerState { conn: "k1".into(), online: true }));

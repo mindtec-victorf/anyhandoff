@@ -62,7 +62,7 @@ pub fn render(tool: &str, ev: &LocalEvent) -> String {
         LocalEvent::Error { code } if code == "offline" => "Error: nothing was sent, the relay is down or this PC has no network.".into(),
         LocalEvent::Error { code } => format!("Error: {code}"),
         LocalEvent::State { conns, .. } if conns.is_empty() => "No active connections.".into(),
-        LocalEvent::State { conns, .. } => conns.iter().map(|c| format!("{} · {} · {} · my chat: {}", c.id, c.peer, c.peer_chat, c.my_chat)).collect::<Vec<_>>().join("\n"),
+        LocalEvent::State { conns, .. } => conns.iter().map(|c| format!("{} · {} · {} · my chat: {}{}", c.id, c.peer, c.peer_chat, c.my_chat, if c.code.is_empty() { String::new() } else { format!(" · code {}", c.code) })).collect::<Vec<_>>().join("\n"),
         LocalEvent::Taken { from, summary, message, paths, .. } => {
             let mut t = format!("Package from {from}: {summary}\n\n{message}");
             if !paths.is_empty() { t.push_str("\n\nFiles:\n"); t.push_str(&paths.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")); }
@@ -168,7 +168,7 @@ mod tests {
         let say = LocalReq::Say { conn: "k1".into(), text: "oi".into() };
         let (up, down) = (LocalEvent::PeerState { conn: "k1".into(), online: true }, LocalEvent::PeerState { conn: "k1".into(), online: false });
         assert!(local::answers(&say, &up) && !local::answers(&say, &LocalEvent::Ok));
-        assert!(local::answers(&LocalReq::Conns, &LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true }));
+        assert!(local::answers(&LocalReq::Conns, &LocalEvent::State { email: None, dnd: false, conns: vec![], mailbox: 0, visible: true, paused: false }));
         assert_eq!(render("handoff_say", &up), "Sent.");
         assert!(render("handoff_say", &down).starts_with("Error:") && render("handoff_say", &down).contains("offline"));
         assert!(render("handoff_ping", &up).contains("online") && !render("handoff_ping", &up).starts_with("Error:"));

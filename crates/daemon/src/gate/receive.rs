@@ -9,15 +9,26 @@ use super::{Action, Gate};
 use crate::paths::{sender_name, write_package};
 use crate::store::ConnLink;
 
-pub(crate) struct Received { pub from: String, pub from_chat: String, pub kind: Kind, pub summary: String, pub message: String, pub paths: Vec<PathBuf> }
+pub(crate) struct Received { pub from: String, pub from_chat: String, pub kind: Kind, pub summary: String, pub message: String, pub paths: Vec<PathBuf>, pub key: String }
 
 impl Gate {
-    fn open_text(&self, s: &Sealed) -> Option<String> { open(&self.keys, s).ok().and_then(|b| String::from_utf8(b).ok()) }
+    /// The summary of package `pkg` and the key that sealed it; `None` when it does not open as that package's summary.
+    fn open_summary(&self, pkg: &str, s: &Sealed) -> Option<(String, String)> {
+        let o = open(&self.keys, s, &super::pkg_ctx(pkg, "summary")).ok()?;
+        Some((String::from_utf8(o.data).ok()?, o.from))
+    }
 
+    /// A package from the relay: opened, saved under the inbox and listed for the app. A package already delivered
+    /// is ignored; one whose summary and body do not open as this package's, or were sealed by different keys, is
+    /// refused with `unreadable_package`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn incoming(&mut self, pkg: String, from: String, from_chat: String, kind: Kind, summary: &Sealed, body: &Sealed, from_mailbox: bool) -> Vec<Action> {
-        let opened = self.open_text(summary).zip(open(&self.keys, body).ok().and_then(|b| serde_json::from_slice::<PackageBody>(&b).ok()));
-        let Some((summary, body)) = opened else { return vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })] };
+        if self.state.delivered.contains(&pkg) { return vec![] }
+        let body = open(&self.keys, body, &super::pkg_ctx(&pkg, "body")).ok();
+        let opened = self.open_summary(&pkg, summary).zip(body)
+            .filter(|((_, k), b)| *k == b.from)
+            .and_then(|((s, k), b)| Some((s, k, serde_json::from_slice::<PackageBody>(&b.data).ok()?)));
+        let Some((summary, key, body)) = opened else { return vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })] };
         let paths = match write_package(&self.store.paths, &pkg, &body) {
             Ok(p) => p,
             Err(e) => return vec![Action::Ui(LocalEvent::Error { code: format!("inbox_write:{e}") })],
@@ -27,7 +38,7 @@ impl Gate {
         out.push(Action::Ui(LocalEvent::Incoming { pkg: pkg.clone(), from: from.clone(), from_chat: from_chat.clone(), kind, summary: summary.clone(), files: paths.len(), from_mailbox }));
         self.order.retain(|p| p != &pkg);
         self.order.push(pkg.clone());
-        self.received.insert(pkg, Received { from, from_chat, kind, summary, message: body.message, paths });
+        self.received.insert(pkg, Received { from, from_chat, kind, summary, message: body.message, paths, key });
         out
     }
 
@@ -39,10 +50,11 @@ impl Gate {
         }
     }
 
-    pub(crate) fn link(&mut self, conn: Conn, my_chat: String) {
+    /// Keeps `conn` under `my_chat`, trusting only `peer_key` for the other side's texts.
+    pub(crate) fn link(&mut self, conn: Conn, my_chat: String, peer_key: String) {
         self.state.conns.retain(|l| l.conn.id != conn.id);
         let my_chat_id = self.agents.list().unwrap_or_default().into_iter().find(|c| c.name == my_chat).map(|c| c.session_id).unwrap_or_default();
-        self.state.conns.push(ConnLink { conn, my_chat, my_chat_id });
+        self.state.conns.push(ConnLink { conn, my_chat, my_chat_id, peer_key, last_at: 0 });
         self.store.set_state(&self.state);
     }
 
@@ -73,7 +85,7 @@ impl Gate {
     pub(crate) fn mailbox_list(&mut self, items: Vec<MailItem>) -> Vec<Action> {
         self.mailbox = items.len();
         let items = items.into_iter().map(|m| MailView {
-            summary: self.open_text(&m.summary).unwrap_or_default(), pkg: m.pkg, from: m.from, from_chat: m.from_chat, kind: m.kind, at_ms: m.at_ms,
+            summary: self.open_summary(&m.pkg, &m.summary).map(|(s, _)| s).unwrap_or_default(), pkg: m.pkg, from: m.from, from_chat: m.from_chat, kind: m.kind, at_ms: m.at_ms,
         }).collect();
         vec![Action::Ui(LocalEvent::Mailbox { items })]
     }
@@ -104,10 +116,11 @@ mod tests {
     use crate::gate::{Action, Gate};
 
     fn incoming(g: &Gate, pkg: &str, kind: Kind) -> ServerMsg {
-        let k = g.keys.public_b64();
+        let (k, from) = (g.keys.public_b64(), proto::seal::KeyPair::generate());
         let body = PackageBody { message: "oi".into(), files: vec![FileBlob { name: "tela.png".into(), data_b64: B64.encode([1u8, 2, 3]) }] };
         ServerMsg::Incoming { pkg: pkg.into(), from: "c@m.com".into(), from_chat: "Telas do FA".into(), kind,
-            summary: seal(&k, b"Vamos colaborar").unwrap(), body: seal(&k, &serde_json::to_vec(&body).unwrap()).unwrap(), from_mailbox: false }
+            summary: seal(&from, &k, &format!("pkg:{pkg}:summary"), 1, b"Vamos colaborar").unwrap(),
+            body: seal(&from, &k, &format!("pkg:{pkg}:body"), 1, &serde_json::to_vec(&body).unwrap()).unwrap(), from_mailbox: false }
     }
     fn conn() -> Conn { Conn { id: "k1".into(), a: "c@m.com".into(), a_chat: "Telas do FA".into(), b: "v@m.com".into(), b_chat: "Docs FA".into() } }
 
