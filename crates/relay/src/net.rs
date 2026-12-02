@@ -188,6 +188,7 @@ fn auth_error(e: AuthError) -> Response {
         AuthError::BadEmail => fail(StatusCode::BAD_REQUEST, "bad_email"),
         AuthError::NotAllowed => fail(StatusCode::FORBIDDEN, "not_allowed"),
         AuthError::TooSoon => fail(StatusCode::TOO_MANY_REQUESTS, "too_soon"),
+        AuthError::DailyLimit => fail(StatusCode::TOO_MANY_REQUESTS, "daily_limit"),
         AuthError::NoCode => fail(StatusCode::UNAUTHORIZED, "no_code"),
         AuthError::Expired => fail(StatusCode::UNAUTHORIZED, "expired"),
         AuthError::WrongCode => fail(StatusCode::UNAUTHORIZED, "wrong_code"),

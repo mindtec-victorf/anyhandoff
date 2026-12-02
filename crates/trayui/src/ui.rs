@@ -130,14 +130,16 @@ pub fn ago(at_ms: u64, now_ms: u64) -> String {
 pub const HUES: [(f32, &str); 5] = [(211.0, "Azul"), (145.0, "Verde"), (265.0, "Roxo"), (28.0, "Laranja"), (330.0, "Rosa")];
 
 /// What a login error tells the person to do, in Portuguese: the relay's `wrong_code`, `expired`,
-/// `too_many_attempts`, `not_allowed` and `too_soon` become instructions; any other error reads "Não deu certo: <error>".
+/// `too_many_attempts`, `not_allowed`, `too_soon` and `daily_limit` become instructions; any other error reads
+/// "Não deu certo: <error>".
 pub fn login_error_text(code: &str) -> String {
     let known = [
         ("wrong_code", "Código errado. Confira e tente de novo."),
         ("expired", "O código venceu. Volte e peça outro."),
         ("too_many_attempts", "Muitas tentativas. Volte e peça outro código."),
         ("not_allowed", "Este e-mail não está liberado neste Handoff. Fale com quem hospeda."),
-        ("too_soon", "Espere 30 s antes de pedir outro código."),
+        ("too_soon", "Muitos códigos pedidos para este e-mail. Espere um pouco e peça de novo."),
+        ("daily_limit", "O relay chegou ao limite de códigos de hoje. Tente amanhã ou fale com quem hospeda o relay."),
     ];
     known.iter().find(|(k, _)| code.contains(&format!("\"{k}\""))).map_or_else(|| format!("Não deu certo: {code}"), |(_, t)| t.to_string())
 }

@@ -15,6 +15,9 @@ const MAX_ATTEMPTS: u8 = 5;
 /// Codes per email per hour: with 5 attempts each, at most 25 guesses an hour against 10^6 codes.
 const MAX_CODES_PER_HOUR: usize = 5;
 const HOUR_MS: u64 = 3_600_000;
+const MAX_CODES_PER_DAY: usize = 10;
+const DAY_MS: u64 = 86_400_000;
+pub const DEFAULT_MAX_CODES_PER_DAY: usize = 300;
 
 /// Trimmed, lower-cased email, or None when it can't be an address.
 pub use proto::email::normalize_email;
@@ -63,13 +66,46 @@ impl SmtpMailer {
     }
 }
 impl Mailer for SmtpMailer {
+    /// Sends `code` to `email` as `code_email` writes it: the subject, and a plain-text and an HTML body as alternatives.
     fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> {
         use lettre::Transport;
+        use lettre::message::MultiPart;
+        let (subject, text, html) = code_email(code);
         let msg = lettre::Message::builder().from(self.from.clone()).to(email.parse()?)
-            .subject(format!("Handoff code: {code}")).body(format!("Your Handoff code is {code}. It expires in 10 minutes."))?;
+            .subject(subject).multipart(MultiPart::alternative_plain_html(text, html))?;
         self.transport.send(&msg)?;
         Ok(())
     }
+}
+
+/// The login e-mail for `code`, in Portuguese: the subject (with the code, so it shows in the inbox list), a
+/// plain-text body, and an HTML body with the Handoff mark, the six digits large and spaced, how long they last,
+/// where to type them, and that nobody gets in without them.
+pub fn code_email(code: &str) -> (String, String, String) {
+    let subject = format!("{code} é o seu código do Handoff");
+    let text = format!("Seu código para entrar no Handoff: {code}\n\nVale por 10 minutos. Digite na bandeja do Handoff, onde você pediu o código.\n\nNão foi você? Pode ignorar este e-mail: ninguém entra sem este código.");
+    let digits: String = code.chars().map(|c| format!("<td style=\"width:44px;height:56px;text-align:center;font:600 30px/56px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0b0c10;background:#f2f4f8;border-radius:10px\">{c}</td><td style=\"width:8px\"></td>")).collect();
+    let html = format!(r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"><title>{subject}</title></head>
+<body style="margin:0;padding:0;background:#eceef3">
+<div style="display:none;max-height:0;overflow:hidden">Vale por 10 minutos. Digite na bandeja do Handoff.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eceef3;padding:32px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;background:#ffffff;border-radius:20px;overflow:hidden;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0b0c10">
+<tr><td style="background:#0b0c10;padding:28px 32px">
+<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+<td style="width:30px;height:30px;border-radius:15px;background:#0a84ff;background-image:radial-gradient(circle at 35% 30%,#9be3ff 0,#3fa9ff 35%,#0a84ff 60%,#3a39b8 100%)"></td>
+<td style="padding-left:12px;font-size:18px;font-weight:600;color:#ffffff;letter-spacing:-.01em">handoff</td></tr></table>
+</td></tr>
+<tr><td style="padding:32px 32px 8px">
+<p style="margin:0 0 6px;font-size:22px;font-weight:600;letter-spacing:-.01em">Seu código para entrar</p>
+<p style="margin:0 0 24px;font-size:15px;line-height:1.5;color:#5b5f6b">Digite na bandeja do Handoff, onde você pediu o código.</p>
+<table role="presentation" cellpadding="0" cellspacing="0"><tr>{digits}</tr></table>
+<p style="margin:20px 0 0;font-size:14px;color:#5b5f6b">Vale por <b style="color:#0b0c10">10 minutos</b>.</p>
+</td></tr>
+<tr><td style="padding:24px 32px 32px"><p style="margin:0;padding-top:20px;border-top:1px solid #e6e8ee;font-size:13px;line-height:1.5;color:#8a8f9c">Não foi você? Pode ignorar este e-mail: ninguém entra sem este código.</p></td></tr>
+</table>
+<p style="margin:16px 0 0;font:12px -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#9a9fab">Handoff · os seus chats do Claude conversando com os dos seus colegas</p>
+</td></tr></table></body></html>"#);
+    (subject, text, html)
 }
 
 /// The `with_allow` entries from `raw` (`HANDOFF_ALLOW`: separated by commas or spaces). `None` admits everyone,
@@ -84,16 +120,19 @@ pub fn allow_list(raw: Option<&str>, public: bool) -> anyhow::Result<Option<Vec<
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum AuthError { BadEmail, NotAllowed, TooSoon, NoCode, Expired, WrongCode, TooManyAttempts }
+pub enum AuthError { BadEmail, NotAllowed, TooSoon, DailyLimit, NoCode, Expired, WrongCode, TooManyAttempts }
 
 struct Pending { code: String, sent_at: u64, attempts: u8 }
 
-pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>>, issued: Mutex<HashMap<String, Vec<u64>>>, allow: Option<Vec<String>> }
+pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>>, issued: Mutex<HashMap<String, Vec<u64>>>, sent: Mutex<Vec<u64>>, daily_cap: usize, allow: Option<Vec<String>> }
 
 fn hash(token: &str) -> String { B64URL.encode(Sha256::digest(token.as_bytes())) }
 
 impl Auth {
-    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default(), issued: Mutex::default(), allow: None } }
+    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default(), issued: Mutex::default(), sent: Mutex::default(), daily_cap: DEFAULT_MAX_CODES_PER_DAY, allow: None } }
+
+    /// Sends at most `cap` codes in any 24 hours across every address; past it `request_code` answers `DailyLimit`.
+    pub fn with_daily_cap(mut self, cap: usize) -> Auth { self.daily_cap = cap; self }
 
     /// Lets only these in: an entry `@domain` admits every address of exactly that domain, any other entry that
     /// one address; case and surrounding spaces are ignored. Without a list every address is admitted.
@@ -109,7 +148,8 @@ impl Auth {
     }
 
     /// Sends a fresh code to an admitted `email`. Errors: `BadEmail`, `NotAllowed` (no email is sent), `TooSoon`
-    /// (30 s between codes, 5 an hour), `NoCode` when the mailer fails.
+    /// (30 s between codes, 5 an hour, 10 in 24 hours for one address), `DailyLimit` (the relay's `with_daily_cap`
+    /// reached in the last 24 hours), `NoCode` when the mailer fails. Only a code that was sent counts.
     pub fn request_code(&self, now_ms: u64, email: &str) -> Result<(), AuthError> {
         let email = normalize_email(email).ok_or(AuthError::BadEmail)?;
         if !self.allowed(&email) { return Err(AuthError::NotAllowed); }
@@ -117,11 +157,16 @@ impl Auth {
         if codes.get(&email).is_some_and(|p| now_ms < p.sent_at + RESEND_MS) { return Err(AuthError::TooSoon); }
         let mut issued = self.issued.lock().unwrap();
         let recent = issued.entry(email.clone()).or_default();
-        recent.retain(|t| now_ms < t + HOUR_MS);
-        if recent.len() >= MAX_CODES_PER_HOUR { return Err(AuthError::TooSoon); }
-        recent.push(now_ms);
+        recent.retain(|t| now_ms < t + DAY_MS);
+        let last_hour = recent.iter().filter(|t| now_ms < *t + HOUR_MS).count();
+        if last_hour >= MAX_CODES_PER_HOUR || recent.len() >= MAX_CODES_PER_DAY { return Err(AuthError::TooSoon); }
+        let mut sent = self.sent.lock().unwrap();
+        sent.retain(|t| now_ms < t + DAY_MS);
+        if sent.len() >= self.daily_cap { return Err(AuthError::DailyLimit); }
         let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
         self.mailer.send_code(&email, &code).map_err(|_| AuthError::NoCode)?;
+        recent.push(now_ms);
+        sent.push(now_ms);
         codes.insert(email, Pending { code, sent_at: now_ms, attempts: 0 });
         Ok(())
     }
@@ -246,6 +291,42 @@ mod tests {
         for i in 0..5 { assert!(auth.request_code(i * 30_000, "c@x.com").is_ok(), "code {i}"); }
         assert!(matches!(auth.request_code(150_000, "c@x.com"), Err(AuthError::TooSoon)));
         assert!(auth.request_code(3_600_001, "c@x.com").is_ok());
+    }
+
+    #[test]
+    fn at_most_ten_codes_per_day_for_one_address() {
+        let (auth, _) = auth_with_capture();
+        let hour = 3_600_001;
+        let mut t = 0;
+        for i in 0..10 { assert!(auth.request_code(t, "c@x.com").is_ok(), "code {i}"); t += if i % 5 == 4 { hour } else { 30_000 } }
+        assert!(matches!(auth.request_code(t + hour, "c@x.com"), Err(AuthError::TooSoon)), "the 11th in 24 h");
+        assert!(auth.request_code(86_400_001 + 30_000, "c@x.com").is_ok(), "a day later");
+    }
+
+    #[test]
+    fn the_relay_stops_at_its_daily_cap_for_everyone() {
+        let mail = Arc::new(CaptureMailer::default());
+        let auth = Auth::new(Arc::new(MemStore::default()), mail).with_daily_cap(3);
+        for e in ["a@x.com", "b@x.com", "c@x.com"] { assert!(auth.request_code(0, e).is_ok()) }
+        assert!(matches!(auth.request_code(0, "d@x.com"), Err(AuthError::DailyLimit)));
+        assert!(auth.request_code(86_400_001, "d@x.com").is_ok());
+    }
+
+    #[test]
+    fn a_code_the_mailer_failed_to_send_does_not_count() {
+        struct Down;
+        impl Mailer for Down { fn send_code(&self, _: &str, _: &str) -> anyhow::Result<()> { anyhow::bail!("smtp down") } }
+        let auth = Auth::new(Arc::new(MemStore::default()), Arc::new(Down)).with_daily_cap(1);
+        for t in 0..3 { assert!(matches!(auth.request_code(t * 30_000, "a@x.com"), Err(AuthError::NoCode))) }
+        assert!(matches!(auth.request_code(0, "b@x.com"), Err(AuthError::NoCode)), "still under the cap");
+    }
+
+    #[test]
+    fn the_email_carries_the_code_in_every_part() {
+        let (subject, text, html) = code_email("482917");
+        assert!(subject.starts_with("482917"));
+        assert!(text.contains("482917") && text.contains("10 minutos"));
+        assert!(html.contains(">4</td>") && html.contains(">7</td>") && html.contains("10 minutos") && html.contains("lang=\"pt-BR\""));
     }
 }
 
