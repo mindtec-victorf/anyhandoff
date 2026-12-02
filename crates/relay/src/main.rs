@@ -39,8 +39,12 @@ async fn main() -> anyhow::Result<()> {
     }
     let address = public.clone().unwrap_or_else(|| local_address(&bind));
     let facts = relay::screen::Facts { address, allow: allow.as_deref(), by_email: login == proto::msg::LoginBy::Email, dist: dist.as_deref() };
-    eprint!("{}", relay::screen::header(&facts, relay::screen::color()));
-    serve(listener, state).await
+    let header = relay::screen::header(&facts, relay::screen::color());
+    if !relay::screen::animated() { eprint!("{header}"); return serve(listener, state).await }
+    relay::screen::live(&header);
+    let r = tokio::select! { r = serve(listener, state) => r, _ = tokio::signal::ctrl_c() => Ok(()) };
+    relay::screen::restore();
+    r
 }
 
 /// The address friends reach this relay at: for a relay listening on every interface, this PC's network address
