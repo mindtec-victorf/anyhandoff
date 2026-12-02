@@ -66,20 +66,25 @@ impl SmtpMailer {
     }
 }
 impl Mailer for SmtpMailer {
-    /// Sends `code` to `email` as `code_email` writes it: the subject, and a plain-text and an HTML body as alternatives.
+    /// Sends `code` to `email` as `code_email` writes it: the subject, a plain-text body, and as its alternative the
+    /// HTML body with the Handoff orb (`ORB_PNG`) attached inline as `cid:orb`.
     fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> {
         use lettre::Transport;
-        use lettre::message::MultiPart;
+        use lettre::message::{Attachment, MultiPart, SinglePart};
         let (subject, text, html) = code_email(code);
-        let msg = lettre::Message::builder().from(self.from.clone()).to(email.parse()?)
-            .subject(subject).multipart(MultiPart::alternative_plain_html(text, html))?;
+        let orb = Attachment::new_inline("orb".into()).body(ORB_PNG.to_vec(), "image/png".parse()?);
+        let body = MultiPart::alternative().singlepart(SinglePart::plain(text))
+            .multipart(MultiPart::related().singlepart(SinglePart::html(html)).singlepart(orb));
+        let msg = lettre::Message::builder().from(self.from.clone()).to(email.parse()?).subject(subject).multipart(body)?;
         self.transport.send(&msg)?;
         Ok(())
     }
 }
 
+pub const ORB_PNG: &[u8] = include_bytes!("../assets/orb-email.png");
+
 /// The login e-mail for `code`, in Portuguese: the subject (with the code, so it shows in the inbox list), a
-/// plain-text body, and an HTML body with the Handoff mark, the six digits large and spaced, how long they last,
+/// plain-text body, and an HTML body with the Handoff mark (the particle orb, `cid:orb`), the six digits large and spaced, how long they last,
 /// where to type them, and that nobody gets in without them.
 pub fn code_email(code: &str) -> (String, String, String) {
     let subject = format!("{code} é o seu código do Handoff");
@@ -92,7 +97,7 @@ pub fn code_email(code: &str) -> (String, String, String) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;background:#ffffff;border-radius:20px;overflow:hidden;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0b0c10">
 <tr><td style="background:#0b0c10;padding:28px 32px">
 <table role="presentation" cellpadding="0" cellspacing="0"><tr>
-<td style="width:30px;height:30px;border-radius:15px;background:#0a84ff;background-image:radial-gradient(circle at 35% 30%,#9be3ff 0,#3fa9ff 35%,#0a84ff 60%,#3a39b8 100%)"></td>
+<td style="width:48px;height:48px"><img src="cid:orb" width="48" height="48" alt="" style="display:block;width:48px;height:48px;border:0"></td>
 <td style="padding-left:12px;font-size:18px;font-weight:600;color:#ffffff;letter-spacing:-.01em">handoff</td></tr></table>
 </td></tr>
 <tr><td style="padding:32px 32px 8px">
@@ -327,6 +332,7 @@ mod tests {
         assert!(subject.starts_with("482917"));
         assert!(text.contains("482917") && text.contains("10 minutos"));
         assert!(html.contains(">4</td>") && html.contains(">7</td>") && html.contains("10 minutos") && html.contains("lang=\"pt-BR\""));
+        assert!(html.contains("src=\"cid:orb\"") && ORB_PNG.starts_with(b"\x89PNG"));
     }
 }
 
