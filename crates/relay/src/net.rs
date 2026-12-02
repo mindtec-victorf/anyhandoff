@@ -38,6 +38,7 @@ pub struct AppState {
     limit: Arc<IpLimit>,
     login: proto::msg::LoginBy,
     restricted: bool,
+    releases: String,
 }
 
 pub const AUTH_PER_MINUTE: usize = 10;
@@ -68,7 +69,7 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<std::net::IpAddr>, behind_pro
 
 impl AppState {
     pub fn new(hub: Hub, auth: Auth, clock: Arc<dyn Fn() -> u64 + Send + Sync>) -> AppState {
-        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default(), login: proto::msg::LoginBy::Host, restricted: false }
+        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default(), login: proto::msg::LoginBy::Host, restricted: false, releases: crate::install::RELEASES.into() }
     }
 
     pub fn with_dist(mut self, dir: std::path::PathBuf) -> AppState { self.dist = Some(dir); self }
@@ -78,11 +79,17 @@ impl AppState {
     /// of addresses may log in.
     pub fn with_login(mut self, login: proto::msg::LoginBy, restricted: bool) -> AppState { self.login = login; self.restricted = restricted; self }
 
-    /// What `/info` answers: this program and version, how codes arrive, whether login is restricted to a list, and
-    /// how many of the five programs `/download/` can serve.
+    /// Where `/download/` sends a PC for the programs when `dist` does not hold all five (`HANDOFF_RELEASES`).
+    pub fn with_releases(mut self, url: String) -> AppState { self.releases = url.trim_end_matches('/').into(); self }
+
+    /// Whether `/download/` serves the five programs from `dist` instead of sending to `releases`.
+    fn own_build(&self) -> bool { self.dist.as_deref().is_some_and(crate::install::complete) }
+
+    /// What `/info` answers: this program and version, how codes arrive, whether login is restricted to a list,
+    /// that `/download/` offers the five programs, and whether they are this relay's own build (`dist`) or the
+    /// official release.
     pub fn info(&self) -> proto::msg::RelayInfo {
-        let programs = self.dist.as_ref().map_or(0, |d| crate::install::PROGRAMS.iter().filter(|p| d.join(p).is_file()).count());
-        proto::msg::RelayInfo { service: "handoff-relay".into(), version: env!("CARGO_PKG_VERSION").into(), login: self.login, restricted: self.restricted, programs }
+        proto::msg::RelayInfo { service: "handoff-relay".into(), version: env!("CARGO_PKG_VERSION").into(), login: self.login, restricted: self.restricted, programs: 5, own_build: self.own_build() }
     }
 
     /// Hands each of `outs` to its session's socket (closing the ones told to close), and logs each new pairing once.
@@ -112,9 +119,13 @@ async fn install(State(st): State<AppState>, headers: HeaderMap) -> Response {
     }
 }
 
-/// One of the programs, from `HANDOFF_DIST`; any other name is 404.
+/// One of the programs: read from `dist` when it holds all five, else a temporary redirect to the same name under
+/// `releases`; any other name is 404.
 async fn download(State(st): State<AppState>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
-    let (Some(file), Some(dir)) = (crate::install::download_name(&name), st.dist.as_ref()) else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(file) = crate::install::download_name(&name) else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(dir) = st.dist.as_ref().filter(|_| st.own_build()) else {
+        return axum::response::Redirect::temporary(&format!("{}/{file}", st.releases)).into_response();
+    };
     match tokio::fs::read(dir.join(file)).await {
         Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),

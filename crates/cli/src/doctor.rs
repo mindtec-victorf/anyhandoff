@@ -140,7 +140,7 @@ mod tests {
     #[test] fn claude_without_login_asks_a_person() { let (l, _) = lines(&Facts { claude: ("C:/u/.local/bin/claude.exe".into(), ClaudeCheck::NotLoggedIn("Please run /login".into())), ..good() }); assert!(l.iter().any(|x| x.starts_with("PESSOA claude:") && x.contains("/login"))); }
     #[test] fn missing_claude_and_no_chats_are_errors() { let (l, _) = lines(&Facts { claude: ("claude".into(), ClaudeCheck::Missing), chats: 0, ..good() }); assert!(l.iter().any(|x| x.starts_with("ERRO claude:"))); assert!(l.iter().any(|x| x.starts_with("PESSOA chats:"))); }
     #[test] fn a_relay_that_describes_itself_says_where_codes_go() {
-        let info = proto::msg::RelayInfo { service: "handoff-relay".into(), version: "0.1.0".into(), login: proto::msg::LoginBy::Email, restricted: true, programs: 5 };
+        let info = proto::msg::RelayInfo { service: "handoff-relay".into(), version: "0.1.0".into(), login: proto::msg::LoginBy::Email, restricted: true, programs: 5, own_build: false };
         let (l, _) = lines(&Facts { relay_info: Some(info), email: None, ..good() });
         assert!(l.contains(&"OK relay: http://192.168.15.14:8787 (handoff-relay 0.1.0, código por e-mail, só e-mails liberados)".to_string()), "{l:?}");
         assert!(l.iter().any(|x| x.starts_with("PESSOA conta:") && x.ends_with("o código chega no seu e-mail")), "{l:?}");

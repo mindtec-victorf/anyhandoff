@@ -143,6 +143,18 @@ async fn token_in_the_query_string_is_refused() {
 
 /// A plain HTTP/1.1 GET: (status, body bytes).
 async fn http_get(base: &str, path: &str) -> (u16, Vec<u8>) {
+    let (status, _, body) = http_raw(base, path).await;
+    (status, body)
+}
+
+/// A plain HTTP/1.1 GET: (status, the response headers as text).
+async fn http_head(base: &str, path: &str) -> (u16, String) {
+    let (status, head, _) = http_raw(base, path).await;
+    (status, head)
+}
+
+/// A plain HTTP/1.1 GET: (status, the response headers as text, body bytes).
+async fn http_raw(base: &str, path: &str) -> (u16, String, Vec<u8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let host = base.trim_start_matches("http://");
     let mut s = tokio::net::TcpStream::connect(host).await.unwrap();
@@ -151,12 +163,13 @@ async fn http_get(base: &str, path: &str) -> (u16, Vec<u8>) {
     s.read_to_end(&mut buf).await.unwrap();
     let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
     let status = String::from_utf8_lossy(&buf[9..12]).parse().unwrap();
-    (status, buf[head_end..].to_vec())
+    (status, String::from_utf8_lossy(&buf[..head_end]).into_owned(), buf[head_end..].to_vec())
 }
 
 #[tokio::test]
 async fn install_and_download_are_served() {
     let dist = tempfile::tempdir().unwrap();
+    for p in relay::install::PROGRAMS { std::fs::write(dist.path().join(p), b"MZ0").unwrap() }
     std::fs::write(dist.path().join("handoff.exe"), b"MZ1").unwrap();
     std::fs::write(dist.path().join("relay.redb"), b"secret").unwrap();
     let store = Arc::new(MemStore::default());
@@ -171,4 +184,20 @@ async fn install_and_download_are_served() {
     assert_eq!(http_get(&base, "/download/handoff.exe").await, (200, b"MZ1".to_vec()));
     assert_eq!(http_get(&base, "/download/relay.redb").await.0, 404);
     assert_eq!(http_get(&base, "/download/..%2Frelay.redb").await.0, 404);
+}
+
+#[tokio::test]
+async fn without_a_full_build_downloads_go_to_the_official_release() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("handoff.exe"), b"MZ1").unwrap();
+    let store = Arc::new(MemStore::default());
+    let state = AppState::new(Hub::new(T, store.clone()), Auth::new(store, Arc::new(Capture::default())), Arc::new(|| 0u64))
+        .with_dist(dist.path().to_path_buf()).with_releases("https://example.com/rel/".into());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(serve(listener, state));
+    let (status, head) = http_head(&base, "/download/handoff.exe").await;
+    assert_eq!(status, 307);
+    assert!(head.to_ascii_lowercase().contains("location: https://example.com/rel/handoff.exe"), "{head}");
+    assert_eq!(http_get(&base, "/download/relay.redb").await.0, 404);
 }

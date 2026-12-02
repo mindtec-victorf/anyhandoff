@@ -5,6 +5,11 @@ const TEMPLATE: &str = include_str!("../../../scripts/install.ps1.tmpl");
 /// The only files `/download/` serves.
 pub const PROGRAMS: [&str; 5] = ["handoffd.exe", "handoff.exe", "handoff-mcp.exe", "handoff-tray.exe", "relay.exe"];
 
+pub const RELEASES: &str = "https://github.com/mindtec-victorf/anyhandoff/releases/latest/download";
+
+/// Whether `dir` holds all five `PROGRAMS`, so a relay serves its own build of them.
+pub fn complete(dir: &std::path::Path) -> bool { PROGRAMS.iter().all(|p| dir.join(p).is_file()) }
+
 /// The installer, pointing at the relay it came from.
 pub fn install_script(base_url: &str) -> String { TEMPLATE.replace("{{RELAY}}", base_url.trim_end_matches('/')) }
 

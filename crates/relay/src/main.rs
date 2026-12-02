@@ -28,6 +28,7 @@ async fn main() -> anyhow::Result<()> {
     let mut state = AppState::new(Hub::new(Timings::default(), store), auth, clock).with_login(login, allow.is_some());
     let dist = std::env::var_os("HANDOFF_DIST").map(std::path::PathBuf::from);
     if let Some(dir) = dist.clone() { state = state.with_dist(dir) }
+    if let Ok(url) = std::env::var("HANDOFF_RELEASES") { state = state.with_releases(url) }
     if let Some(url) = public.clone() { state = state.with_public(url) }
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     // the same address on UDP answers trays looking for a relay on the network
