@@ -20,6 +20,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::auth::{Auth, AuthError};
+use crate::screen::{Event, log};
 use crate::hub::{Hub, Out, SessionId};
 
 enum Push { Text(String), Close }
@@ -84,7 +85,14 @@ impl AppState {
         proto::msg::RelayInfo { service: "handoff-relay".into(), version: env!("CARGO_PKG_VERSION").into(), login: self.login, restricted: self.restricted, programs }
     }
 
+    /// Hands each of `outs` to its session's socket (closing the ones told to close), and logs each new pairing once.
     fn deliver(&self, outs: Vec<Out>) {
+        let mut paired = std::collections::HashSet::new();
+        for o in &outs {
+            if let Out::To(_, ServerMsg::Pairing { state: proto::msg::PairState::Paired { conn }, .. }) = o {
+                if paired.insert(conn.id.clone()) { log(Event::Paired { a: conn.a.clone(), b: conn.b.clone() }) }
+            }
+        }
         let mut socks = self.socks.lock().unwrap();
         for o in outs {
             match o {
@@ -128,7 +136,7 @@ pub async fn answer_discovery(sock: tokio::net::UdpSocket) {
 async fn limited(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let peer = req.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
     match client_ip(req.headers(), peer, s.public.is_some()) {
-        Some(ip) if !s.limit.allow(ip, (s.clock)()) => fail(StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
+        Some(ip) if !s.limit.allow(ip, (s.clock)()) => { log(Event::Limited(ip.to_string())); fail(StatusCode::TOO_MANY_REQUESTS, "too_many_requests") }
         _ => next.run(req).await,
     }
 }
@@ -181,12 +189,47 @@ struct CodeReq { email: String }
 #[derive(Deserialize)]
 struct VerifyReq { email: String, code: String }
 
+/// Sends a login code to the e-mail asked for, logging it as sent (by e-mail) or refused (not on the list).
 async fn code(State(s): State<AppState>, Json(r): Json<CodeReq>) -> Response {
-    match s.auth.request_code((s.clock)(), &r.email) { Ok(()) => StatusCode::NO_CONTENT.into_response(), Err(e) => auth_error(e) }
+    let res = s.auth.request_code((s.clock)(), &r.email);
+    if let Some(email) = crate::auth::normalize_email(&r.email) {
+        match &res {
+            Ok(()) if s.login == proto::msg::LoginBy::Email => log(Event::CodeSent(email)),
+            Err(AuthError::NotAllowed) => log(Event::Refused { email, why: "fora da lista" }),
+            _ => {}
+        }
+    }
+    match res { Ok(()) => StatusCode::NO_CONTENT.into_response(), Err(e) => auth_error(e) }
 }
 
+/// Trades a login code for a token, logging the login or why the code was refused.
 async fn verify(State(s): State<AppState>, Json(r): Json<VerifyReq>) -> Response {
-    match s.auth.verify((s.clock)(), &r.email, &r.code) { Ok(token) => Json(json!({ "token": token })).into_response(), Err(e) => auth_error(e) }
+    let res = s.auth.verify((s.clock)(), &r.email, &r.code);
+    if let Some(email) = crate::auth::normalize_email(&r.email) {
+        match &res {
+            Ok(_) => log(Event::LoggedIn(email)),
+            Err(AuthError::WrongCode) => log(Event::Refused { email, why: "código errado" }),
+            Err(AuthError::Expired) => log(Event::Refused { email, why: "código vencido" }),
+            Err(AuthError::TooManyAttempts) => log(Event::Refused { email, why: "tentativas demais" }),
+            _ => {}
+        }
+    }
+    match res { Ok(token) => Json(json!({ "token": token })).into_response(), Err(e) => auth_error(e) }
+}
+
+/// The console line a client message makes, if any: a pairing request, a package (with its sealed size), a text
+/// between linked chats (naming the other side of the connection) or an ending.
+fn event_of(s: &AppState, email: &str, msg: &ClientMsg) -> Option<Event> {
+    match msg {
+        ClientMsg::Send { to, kind: proto::msg::Kind::Pairing, .. } => Some(Event::Calling { from: email.into(), to: to.clone() }),
+        ClientMsg::Send { to, summary, body, .. } => Some(Event::Package { from: email.into(), to: to.clone(), bytes: summary.0.len() + body.0.len() }),
+        ClientMsg::Peer { conn, .. } => {
+            let c = s.hub.lock().unwrap().store.conns_of(email).into_iter().find(|c| &c.id == conn)?;
+            Some(Event::Text { from: email.into(), to: if c.a == email { c.b } else { c.a } })
+        }
+        ClientMsg::End { .. } => Some(Event::Ended { by: email.into() }),
+        _ => None,
+    }
 }
 
 /// The token travels in `Authorization: Bearer`, never in the URL, so proxies don't log it.
@@ -204,6 +247,7 @@ async fn session(s: AppState, email: String, sock: WebSocket) {
     s.socks.lock().unwrap().insert(sid, tx);
     let outs = s.hub.lock().unwrap().connect((s.clock)(), sid, &email);
     s.deliver(outs);
+    log(Event::Online(email.clone()));
 
     let (mut sink, mut stream) = sock.split();
     let writer = tokio::spawn(async move {
@@ -217,7 +261,10 @@ async fn session(s: AppState, email: String, sock: WebSocket) {
     while let Some(Ok(m)) = stream.next().await {
         let Message::Text(t) = m else { continue };
         let outs = match serde_json::from_str::<ClientMsg>(&t) {
-            Ok(msg) => s.hub.lock().unwrap().handle((s.clock)(), sid, msg),
+            Ok(msg) => {
+                if let Some(ev) = event_of(&s, &email, &msg) { log(ev) }
+                s.hub.lock().unwrap().handle((s.clock)(), sid, msg)
+            }
             Err(_) => vec![Out::To(sid, ServerMsg::Error { code: "bad_json".into() })],
         };
         s.deliver(outs);
@@ -225,6 +272,7 @@ async fn session(s: AppState, email: String, sock: WebSocket) {
     let outs = s.hub.lock().unwrap().disconnect((s.clock)(), sid);
     s.deliver(outs);
     s.socks.lock().unwrap().remove(&sid);
+    log(Event::Offline(email));
     writer.abort();
 }
 

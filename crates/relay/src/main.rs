@@ -15,10 +15,10 @@ async fn main() -> anyhow::Result<()> {
     let db = std::env::var("HANDOFF_DB").unwrap_or_else(|_| "./relay.redb".into());
     let store: Arc<dyn Store> = Arc::new(RedbStore::open_waiting(db.as_ref(), std::time::Duration::from_secs(120))?);
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
-    let (mailer, mail): (Arc<dyn Mailer>, String) = match (std::env::var("HANDOFF_SMTP_URL"), std::env::var_os("HANDOFF_CODES_FILE")) {
-        (Ok(url), _) => (Arc::new(SmtpMailer::from_url(&url)?), "por e-mail (SMTP)".into()),
-        (Err(_), Some(file)) => (Arc::new(CodesFile::new(file.into(), clock.clone())), "na bandeja de quem hospeda e aqui embaixo".into()),
-        _ => (Arc::new(DevMailer), "aqui embaixo (defina HANDOFF_SMTP_URL para mandar por e-mail)".into()),
+    let mailer: Arc<dyn Mailer> = match (std::env::var("HANDOFF_SMTP_URL"), std::env::var_os("HANDOFF_CODES_FILE")) {
+        (Ok(url), _) => Arc::new(SmtpMailer::from_url(&url)?),
+        (Err(_), Some(file)) => Arc::new(CodesFile::new(file.into(), clock.clone())),
+        _ => Arc::new(DevMailer),
     };
     let public = std::env::var("HANDOFF_PUBLIC_URL").ok();
     let mut auth = Auth::new(store.clone(), mailer);
@@ -34,11 +34,12 @@ async fn main() -> anyhow::Result<()> {
     if public.is_none() {
         match tokio::net::UdpSocket::bind(&bind).await {
             Ok(sock) => { tokio::spawn(relay::net::answer_discovery(sock)); }
-            Err(e) => eprintln!("relay: no network discovery ({e})"),
+            Err(e) => eprintln!("relay: sem descoberta na rede ({e})"),
         }
     }
     let address = public.clone().unwrap_or_else(|| local_address(&bind));
-    eprintln!("{}", relay::screen::banner(&relay::screen::Facts { address, allow: allow.as_deref(), mail, db: &db, dist: dist.as_deref() }));
+    let facts = relay::screen::Facts { address, allow: allow.as_deref(), by_email: login == proto::msg::LoginBy::Email, dist: dist.as_deref() };
+    eprint!("{}", relay::screen::header(&facts, relay::screen::color()));
     serve(listener, state).await
 }
 

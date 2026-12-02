@@ -26,7 +26,7 @@ pub trait Mailer: Send + Sync {
 /// Prints the code to stderr: local development and the end-to-end tests.
 pub struct DevMailer;
 impl Mailer for DevMailer {
-    fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> { eprintln!("{}", crate::screen::code_box(email, code)); Ok(()) }
+    fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> { crate::screen::log(crate::screen::Event::Code { email: email.into(), code: code.into() }); Ok(()) }
 }
 
 /// Codes go to stderr and to a file too, one "<unix_ms> <email> <code>" line each, so the tray of
@@ -38,7 +38,7 @@ impl CodesFile {
 impl Mailer for CodesFile {
     fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> {
         use std::io::Write;
-        eprintln!("{}", crate::screen::code_box(email, code));
+        crate::screen::log(crate::screen::Event::Code { email: email.into(), code: code.into() });
         let _one_at_a_time = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         // codes live 10 minutes: past 64 KB the old lines are only clutter, start over
         let full = std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 64 * 1024);
