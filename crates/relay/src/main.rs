@@ -15,19 +15,18 @@ async fn main() -> anyhow::Result<()> {
     let db = std::env::var("HANDOFF_DB").unwrap_or_else(|_| "./relay.redb".into());
     let store: Arc<dyn Store> = Arc::new(RedbStore::open_waiting(db.as_ref(), std::time::Duration::from_secs(120))?);
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
-    let mailer: Arc<dyn Mailer> = match (std::env::var("HANDOFF_SMTP_URL"), std::env::var_os("HANDOFF_CODES_FILE")) {
-        (Ok(url), _) => Arc::new(SmtpMailer::from_url(&url)?),
-        (Err(_), Some(file)) => Arc::new(CodesFile::new(file.into(), clock.clone())),
-        _ => { eprintln!("relay: HANDOFF_SMTP_URL unset, login codes go to stderr"); Arc::new(DevMailer) }
+    let (mailer, mail): (Arc<dyn Mailer>, String) = match (std::env::var("HANDOFF_SMTP_URL"), std::env::var_os("HANDOFF_CODES_FILE")) {
+        (Ok(url), _) => (Arc::new(SmtpMailer::from_url(&url)?), "por e-mail (SMTP)".into()),
+        (Err(_), Some(file)) => (Arc::new(CodesFile::new(file.into(), clock.clone())), "na bandeja de quem hospeda e aqui embaixo".into()),
+        _ => (Arc::new(DevMailer), "aqui embaixo (defina HANDOFF_SMTP_URL para mandar por e-mail)".into()),
     };
     let public = std::env::var("HANDOFF_PUBLIC_URL").ok();
     let mut auth = Auth::new(store.clone(), mailer);
-    if let Some(list) = relay::auth::allow_list(std::env::var("HANDOFF_ALLOW").ok().as_deref(), public.is_some())? {
-        eprintln!("relay: só entram {}", list.join(", "));
-        auth = auth.with_allow(&list);
-    }
+    let allow = relay::auth::allow_list(std::env::var("HANDOFF_ALLOW").ok().as_deref(), public.is_some())?;
+    if let Some(list) = &allow { auth = auth.with_allow(list) }
     let mut state = AppState::new(Hub::new(Timings::default(), store), auth, clock);
-    if let Some(dist) = std::env::var_os("HANDOFF_DIST") { state = state.with_dist(dist.into()) }
+    let dist = std::env::var_os("HANDOFF_DIST").map(std::path::PathBuf::from);
+    if let Some(dir) = dist.clone() { state = state.with_dist(dir) }
     if let Some(url) = public.clone() { state = state.with_public(url) }
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     // the same address on UDP answers trays looking for a relay on the network
@@ -37,6 +36,19 @@ async fn main() -> anyhow::Result<()> {
             Err(e) => eprintln!("relay: no network discovery ({e})"),
         }
     }
-    eprintln!("relay: listening on {bind}");
+    let address = public.clone().unwrap_or_else(|| local_address(&bind));
+    eprintln!("{}", relay::screen::banner(&relay::screen::Facts { address, allow: allow.as_deref(), mail, db: &db, dist: dist.as_deref() }));
     serve(listener, state).await
+}
+
+/// The address friends reach this relay at: for a relay listening on every interface, this PC's network address
+/// (the one its default route leaves from) with the port; otherwise `bind` itself.
+fn local_address(bind: &str) -> String {
+    let port = bind.rsplit(':').next().unwrap_or("8787");
+    let open_to_all = bind.starts_with("0.0.0.0") || bind.starts_with("[::]");
+    let lan = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| { s.connect("8.8.8.8:53")?; s.local_addr() }).ok().map(|a| a.ip());
+    match (open_to_all, lan) {
+        (true, Some(ip)) => format!("http://{ip}:{port}"),
+        _ => format!("http://{bind}"),
+    }
 }
