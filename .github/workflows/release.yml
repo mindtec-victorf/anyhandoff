@@ -1,0 +1,52 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Versão a publicar (ex.: v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tray -> target
+
+      - name: Relay, daemon, CLI e MCP
+        run: cargo build --release --locked -p relay -p daemon -p cli -p mcp
+
+      - name: Bandeja
+        shell: pwsh
+        run: |
+          ./scripts/rune-fork.ps1
+          cargo build --release --locked --manifest-path tray/Cargo.toml
+
+      - name: Publicar os 5 programas
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          foreach ($f in "relay", "handoffd", "handoff", "handoff-mcp") { Copy-Item "target/release/$f.exe" dist/ }
+          Copy-Item tray/target/release/handoff-tray.exe dist/
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --target $env:GITHUB_SHA --title "Handoff $env:TAG" `
+              --notes "Programas do Handoff para Windows. Não baixe à mão: num PowerShell, rode o convite do seu relay (irm <relay>/install | iex), que baixa estes cinco."
+          }
+          gh release upload $env:TAG (Get-ChildItem dist/*.exe).FullName --clobber
