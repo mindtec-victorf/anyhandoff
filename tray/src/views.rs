@@ -187,7 +187,7 @@ fn panel(s: &State, tab: Tab) -> El {
                 body = body.child(row().key(&format!("conn-{}", cv.id)).h(48.0).px(6.0).gap(10.0).center_y()
                     .child(orb(s, &cv.peer))
                     .child(col().grow(1.0).shrink().child(line(display_name(&cv.peer).to_string(), type_::BODY, Color::WHITE))
-                        .child(line(format!("{} ↔ {}", cv.my_chat, cv.peer_chat), type_::LABEL, c("#EBEBF5").alpha(0.36))))
+                        .child(line(if cv.code.is_empty() { format!("{} ↔ {}", cv.my_chat, cv.peer_chat) } else { format!("{} ↔ {} · código {}", cv.my_chat, cv.peer_chat, cv.code) }, type_::LABEL, c("#EBEBF5").alpha(0.36))))
                     .child(link));
             }
             // three slots: lit for each connection in use
@@ -338,6 +338,7 @@ fn settings(s: &State) -> El {
     use trayui::ui::HostState;
     let dnd = s.ui.dnd;
     let visible = s.ui.visible;
+    let paused = s.ui.paused;
     let label = |t: &str| text(t.to_string()).font(type_::BODY).color(Color::WHITE).grow(1.0);
     let mut b = col().gap(12.0)
         .child(row().gap(8.0).center_y()
@@ -352,7 +353,10 @@ fn settings(s: &State) -> El {
         })))
         .child(row().center_y().child(label("Não perturbe")).child(switch("dnd", dnd).on_press(move |s: &mut State| s.act(Action::SetDnd(!dnd)))))
         .child(row().center_y().gap(8.0).child(label("Aparecer nas sugestões da empresa").wrap().shrink())
-            .child(switch("visible", visible).on_press(move |s: &mut State| s.act(Action::SetVisible(!visible)))));
+            .child(switch("visible", visible).on_press(move |s: &mut State| s.act(Action::SetVisible(!visible)))))
+        .child(row().center_y().gap(8.0).child(label("Pausar mensagens para os chats").wrap().shrink())
+            .child(switch("paused", paused).on_press(move |s: &mut State| s.act(Action::SetPaused(!paused)))))
+        .child(small(if paused { "Pausado: o que chegar fica na caixa postal." } else { "Compare o código de cada conexão com o da outra pessoa: iguais, ninguém no meio." }));
     // this network's relay: friends install from it and log in with the codes shown here
     let hosting = matches!(s.ui.host, HostState::Starting | HostState::On { .. });
     b = b.child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.1)))
