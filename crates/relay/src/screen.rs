@@ -74,11 +74,10 @@ pub fn orb_at(rows: u32, color: bool, t: f32, k: f32) -> Vec<String> {
     }).collect()).collect()
 }
 
-/// The screen the relay opens with: the orb, and beside it the name, version and address, then the next steps
-/// to make it usable, each marked done (`√`), to do (`×`, the installer or friends cannot work without it) or
-/// worth doing (`!`), with the variable that changes it: who can reach it (`local_only`), the five programs in
-/// `dist`, how login codes arrive and who may log in; last, the command that connects a PC. Then a rule under
-/// which the live events follow.
+/// The screen the relay opens with, as text: the orb, and beside it the name, version and address, then four
+/// setup steps, each marked done (`√`), required (`×`) or recommended (`!`) with the variable that changes it:
+/// reach (`local_only`), the five programs in `dist`, how login codes arrive (`by_email`) and who may log in
+/// (`allow`); last, the command that connects a PC. A rule closes it; console lines follow below.
 pub fn header(f: &Facts, color: bool) -> String {
     let dim = |t: &str| paint(color, "2", t);
     let url = f.address.trim_end_matches('/');
