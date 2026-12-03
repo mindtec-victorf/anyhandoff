@@ -18,10 +18,14 @@ pub trait Store: Send + Sync {
     fn put_conn(&self, c: &Conn);
     fn conns_of(&self, email: &str) -> Vec<Conn>;
     fn drop_conn(&self, id: &str) -> Option<Conn>;
+    /// The addresses and `@domain`s the admin page let in, on top of `HANDOFF_ALLOW`; empty until set.
+    fn extra_allow(&self) -> Vec<String>;
+    /// Replaces the list `extra_allow` returns.
+    fn set_extra_allow(&self, entries: &[String]);
 }
 
 #[derive(Default)]
-pub struct MemStore { tokens: Mutex<HashMap<String, String>>, pubkeys: Mutex<HashMap<String, String>>, mail: Mutex<HashMap<String, Vec<MailItem>>>, conns: Mutex<Vec<Conn>> }
+pub struct MemStore { tokens: Mutex<HashMap<String, String>>, pubkeys: Mutex<HashMap<String, String>>, mail: Mutex<HashMap<String, Vec<MailItem>>>, conns: Mutex<Vec<Conn>>, allow: Mutex<Vec<String>> }
 
 impl Store for MemStore {
     fn put_token(&self, token_hash: &str, email: &str) { self.tokens.lock().unwrap().insert(token_hash.into(), email.into()); }
@@ -44,6 +48,8 @@ impl Store for MemStore {
         let i = conns.iter().position(|c| c.id == id)?;
         Some(conns.remove(i))
     }
+    fn extra_allow(&self) -> Vec<String> { self.allow.lock().unwrap().clone() }
+    fn set_extra_allow(&self, entries: &[String]) { *self.allow.lock().unwrap() = entries.to_vec(); }
 }
 
 /// On-disk store: one redb table per kind, values as JSON (mailboxes as one list per email).
@@ -53,12 +59,13 @@ const TOKENS: redb::TableDefinition<&str, &str> = redb::TableDefinition::new("to
 const PUBKEYS: redb::TableDefinition<&str, &str> = redb::TableDefinition::new("pubkeys");
 const MAIL: redb::TableDefinition<&str, &str> = redb::TableDefinition::new("mail");
 const CONNS: redb::TableDefinition<&str, &str> = redb::TableDefinition::new("conns");
+const SETTINGS: redb::TableDefinition<&str, &str> = redb::TableDefinition::new("settings");
 
 impl RedbStore {
     pub fn open(path: &std::path::Path) -> anyhow::Result<RedbStore> {
         let db = redb::Database::create(path)?;
         let w = db.begin_write()?;
-        for t in [TOKENS, PUBKEYS, MAIL, CONNS] { w.open_table(t)?; }
+        for t in [TOKENS, PUBKEYS, MAIL, CONNS, SETTINGS] { w.open_table(t)?; }
         w.commit()?;
         Ok(RedbStore { db })
     }
@@ -134,6 +141,11 @@ impl Store for RedbStore {
         self.write(CONNS, |t| { t.remove(id).expect("redb remove"); });
         Some(c)
     }
+    fn extra_allow(&self) -> Vec<String> { self.get(SETTINGS, "allow").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default() }
+    fn set_extra_allow(&self, entries: &[String]) {
+        let json = serde_json::to_string(entries).expect("allow json");
+        self.write(SETTINGS, |t| { t.insert("allow", json.as_str()).expect("redb insert"); });
+    }
 }
 
 #[cfg(test)]
@@ -156,12 +168,14 @@ mod tests {
             s.put_pubkey("v@m.com", "PK");
             s.push_mail("c@m.com", mail("p1"));
             s.put_conn(&conn("k1", "v@m.com", "c@m.com"));
+            s.set_extra_allow(&["amigo@x.com".into()]);
         }
         let s = RedbStore::open(&p).unwrap();
         assert_eq!(s.email_for_token("h1").as_deref(), Some("v@m.com"));
         assert_eq!(s.pubkey("v@m.com").as_deref(), Some("PK"));
         assert_eq!(s.mailbox("c@m.com").len(), 1);
         assert_eq!(s.conns_of("c@m.com").len(), 1);
+        assert_eq!(s.extra_allow(), vec!["amigo@x.com".to_string()]);
     }
 
     #[test]

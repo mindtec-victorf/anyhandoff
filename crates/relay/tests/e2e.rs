@@ -201,3 +201,62 @@ async fn without_a_full_build_downloads_go_to_the_official_release() {
     assert!(head.to_ascii_lowercase().contains("location: https://example.com/rel/handoff.exe"), "{head}");
     assert_eq!(http_get(&base, "/download/relay.redb").await.0, 404);
 }
+
+/// A plain HTTP/1.1 request with `extra` header lines and a JSON `body`: (status, response headers, body text).
+async fn http_send(base: &str, method: &str, path: &str, extra: &str, body: &str) -> (u16, String, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host = base.trim_start_matches("http://");
+    let mut s = tokio::net::TcpStream::connect(host).await.unwrap();
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len());
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = vec![];
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let (head, rest) = text.split_once("\r\n\r\n").unwrap();
+    (head[9..12].parse().unwrap(), head.to_string(), rest.to_string())
+}
+
+#[tokio::test]
+async fn an_admin_signs_in_by_code_and_lets_a_friend_in() {
+    let store = Arc::new(MemStore::default());
+    let mail = Arc::new(Capture::default());
+    let auth = Auth::new(store.clone(), mail.clone()).with_allow(&["@base.com".into()]).with_admins(&["admin@if.com".into()]);
+    let state = AppState::new(Hub::new(T, store.clone()), auth, Arc::new(|| 1_000u64));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(serve(listener, state));
+    let origin = format!("Origin: {base}\r\n");
+
+    let (status, home) = http_get(&base, "/").await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8_lossy(&home).contains(&format!("irm {base}/install | iex")));
+    assert_eq!(http_get(&base, "/admin").await.0, 200);
+
+    assert_eq!(http_send(&base, "POST", "/admin/api/codigo", "Origin: http://evil.com\r\n", r#"{"email":"admin@if.com"}"#).await.0, 403);
+    assert_eq!(http_send(&base, "POST", "/admin/api/codigo", &origin, r#"{"email":"x@base.com"}"#).await.0, 204);
+    assert!(mail.0.lock().unwrap().is_empty(), "no code for a non-admin");
+    assert_eq!(http_send(&base, "GET", "/admin/api/lista", "", "").await.0, 401);
+
+    assert_eq!(http_send(&base, "POST", "/admin/api/codigo", &origin, r#"{"email":"Admin@IF.com"}"#).await.0, 204);
+    let code = mail.0.lock().unwrap()["admin@if.com"].clone();
+    let (status, head, _) = http_send(&base, "POST", "/admin/api/entrar", &origin, &format!(r#"{{"email":"admin@if.com","code":"{code}"}}"#)).await;
+    assert_eq!(status, 200);
+    let set = head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap().to_string();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Path=/admin"), "{set}");
+    let cookie = format!("Cookie: {}\r\n", set.split_once(':').unwrap().1.trim().split(';').next().unwrap());
+
+    assert_eq!(http_send(&base, "POST", "/admin/api/lista", &cookie, r#"{"entrada":"amigo@x.com"}"#).await.0, 403, "needs the page's origin");
+    let (status, _, list) = http_send(&base, "POST", "/admin/api/lista", &format!("{cookie}{origin}"), r#"{"entrada":"Amigo@X.com"}"#).await;
+    assert_eq!(status, 200);
+    let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(list["extras"], serde_json::json!(["amigo@x.com"]));
+    assert_eq!(list["fixas"], serde_json::json!(["@base.com"]));
+    assert_eq!(http_send(&base, "POST", "/auth/code", "", r#"{"email":"amigo@x.com"}"#).await.0, 204, "the friend gets a login code");
+
+    let (_, _, list) = http_send(&base, "DELETE", "/admin/api/lista", &format!("{cookie}{origin}"), r#"{"entrada":"amigo@x.com"}"#).await;
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&list).unwrap()["extras"], serde_json::json!([]));
+    assert_eq!(http_send(&base, "POST", "/auth/code", "", r#"{"email":"amigo@x.com"}"#).await.0, 403);
+
+    assert_eq!(http_send(&base, "POST", "/admin/api/sair", &format!("{cookie}{origin}"), "").await.0, 204);
+    assert_eq!(http_send(&base, "GET", "/admin/api/lista", &cookie, "").await.0, 401);
+}
