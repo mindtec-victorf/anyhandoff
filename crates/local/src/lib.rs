@@ -58,6 +58,10 @@ pub enum LocalReq {
     Take { from: Option<String>, my_chat: String },
     Ping { conn: String },
     SetPaused { on: bool },
+    /// Deliver mailbox item `pkg` into the local chat `chat` (a name or a session id), taking it off the mailbox.
+    MailTo { pkg: String, chat: String },
+    /// Move this side of `conn` to the local chat `chat` (a name or a session id).
+    Rechat { conn: String, chat: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -84,18 +88,25 @@ pub enum LocalEvent {
     /// Colleagues online now (the answer to `LocalReq::Directory`).
     Directory { people: Vec<proto::msg::Person> },
     PeerState { conn: String, online: bool },
+    /// Whether the chat on the other side of `conn` is open to receive (the answer to a `Ping` once the peer is online).
+    PeerChat { conn: String, open: bool },
     Error { code: String },
 }
 
-/// Whether `ev` answers `req`; other events (state broadcasts, pairings) are skipped. Only `end` and `conns` answer with the state;
-/// `say` and `ping` are answered only by the relay's `PeerState` or an error.
+/// Whether `ev` answers `req`; other events (state broadcasts, pairings) are skipped. `end`, `conns` and `rechat` answer
+/// with the state; `say` and `ping` only with the relay's `PeerState` or an error; `fetch_mailbox` with the mailbox;
+/// `mail_to` with the delivery of that package. A `ping` that finds the peer online is answered again by `PeerChat`.
 pub fn answers(req: &LocalReq, ev: &LocalEvent) -> bool {
     let peer = matches!(req, LocalReq::Say { .. } | LocalReq::Ping { .. });
-    match ev {
-        LocalEvent::Error { .. } => true,
-        LocalEvent::PeerState { .. } => peer,
-        LocalEvent::Ok | LocalEvent::Taken { .. } | LocalEvent::Reused { .. } => !peer,
-        LocalEvent::State { .. } => matches!(req, LocalReq::End { .. } | LocalReq::Conns),
+    match (req, ev) {
+        (_, LocalEvent::Error { .. }) => true,
+        (LocalReq::MailTo { pkg, .. }, LocalEvent::Delivered { pkg: p, .. } | LocalEvent::DeliveryFailed { pkg: p, .. }) => p == pkg,
+        (LocalReq::MailTo { .. }, _) => false,
+        (LocalReq::FetchMailbox, LocalEvent::Mailbox { .. }) => true,
+        (LocalReq::Ping { conn }, LocalEvent::PeerChat { conn: c, .. }) => c == conn,
+        (_, LocalEvent::PeerState { .. }) => peer,
+        (_, LocalEvent::Ok | LocalEvent::Taken { .. } | LocalEvent::Reused { .. }) => !peer,
+        (_, LocalEvent::State { .. }) => matches!(req, LocalReq::End { .. } | LocalReq::Conns | LocalReq::Rechat { .. }),
         _ => false,
     }
 }

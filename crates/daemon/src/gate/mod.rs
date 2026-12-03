@@ -88,6 +88,8 @@ pub struct Gate {
     pub(crate) waiting_say: HashMap<String, Vec<(String, String)>>,
     pub(crate) last_sent: u64,
     pub(crate) arrivals: HashMap<String, Vec<u64>>,
+    /// Mailbox package → local chat it goes into as soon as the relay hands it over.
+    pub(crate) redeliver: HashMap<String, String>,
 }
 
 impl Gate {
@@ -95,7 +97,7 @@ impl Gate {
         let keys = store.keys();
         let state = store.state();
         let email = store.config().email;
-        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new(), last_sent: 0, arrivals: HashMap::new() }
+        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new(), last_sent: 0, arrivals: HashMap::new(), redeliver: HashMap::new() }
     }
 
     pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
@@ -108,6 +110,7 @@ impl Gate {
                 vec![Action::Relay(ClientMsg::SetVisible { visible }), Action::Ui(self.state_event())]
             }
             LocalReq::Pair { to, summary, message, files, my_chat, new } => {
+                let my_chat = match self.resolve_chat(&my_chat) { Ok(c) => c, Err(e) => return vec![*e] };
                 // a chat already talking to that person keeps using the connection (files need a pairing)
                 match self.open_link(&to, &my_chat).filter(|_| !new && files.is_empty()) {
                     Some(conn) => self.reuse(conn, my_chat, message),
@@ -125,7 +128,13 @@ impl Gate {
             LocalReq::Accept { pkg, chat } => self.accept(pkg, chat),
             LocalReq::FetchMailbox => vec![Action::Relay(ClientMsg::FetchMailbox)],
             LocalReq::OpenMail { pkg } => vec![Action::Relay(ClientMsg::OpenMail { pkg })],
-            LocalReq::DiscardMail { pkg } => { self.mailbox = self.mailbox.saturating_sub(1); vec![Action::Relay(ClientMsg::DiscardMail { pkg })] }
+            LocalReq::DiscardMail { pkg } => {
+                self.mailbox = self.mailbox.saturating_sub(1);
+                self.unpark(&pkg);
+                vec![Action::Relay(ClientMsg::DiscardMail { pkg }), Action::Ui(LocalEvent::Ok)]
+            }
+            LocalReq::MailTo { pkg, chat } => self.mail_to(pkg, &chat),
+            LocalReq::Rechat { conn, chat } => self.rechat(conn, &chat),
             LocalReq::Recall { pkg, to } => vec![Action::Relay(ClientMsg::Recall { pkg, to })],
             LocalReq::ToMailbox { pkg } => vec![Action::Relay(ClientMsg::ToMailbox { pkg })],
             LocalReq::Discard { .. } => vec![Action::Ui(LocalEvent::Ok)],
@@ -148,7 +157,12 @@ impl Gate {
             ServerMsg::Pairing { pkg, state } => self.pairing_update(pkg, state),
             ServerMsg::Sent { pkg, to_mailbox } => vec![Action::Ui(LocalEvent::Sent { pkg, to_mailbox })],
             ServerMsg::Error { code } => vec![Action::Ui(LocalEvent::Error { code })],
-            ServerMsg::Incoming { pkg, from, from_chat, kind, summary, body, from_mailbox } => self.incoming(pkg, from, from_chat, kind, &summary, &body, from_mailbox),
+            ServerMsg::Incoming { pkg, from, from_chat, kind, summary, body, from_mailbox } => {
+                let mut out = self.incoming(pkg.clone(), from, from_chat, kind, &summary, &body, from_mailbox);
+                if from_mailbox { self.mailbox = self.mailbox.saturating_sub(1) }
+                if let Some(chat) = self.redeliver.remove(&pkg) && self.received.contains_key(&pkg) { out.extend(self.accept(pkg, chat)) }
+                out
+            }
             ServerMsg::Mailbox { items } => self.mailbox_list(items),
             ServerMsg::Peer { conn, from, text } => self.peer_in(conn, from, &text),
             ServerMsg::Ended { conn } => self.ended(conn),

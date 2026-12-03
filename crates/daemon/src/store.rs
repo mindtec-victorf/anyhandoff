@@ -21,8 +21,14 @@ pub struct ConnLink { pub conn: Conn, pub my_chat: String,
     #[serde(default)] pub peer_key: String,
     #[serde(default)] pub last_at: u64 }
 
+/// A text from `conn` that was filed in this account's mailbox as package `pkg` because its chat was not open.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Parked { pub pkg: String, pub conn: String }
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String>, #[serde(default)] pub hidden: bool, #[serde(default)] pub paused: bool }
+pub struct DaemonState { pub conns: Vec<ConnLink>, pub delivered: Vec<String>, #[serde(default)] pub hidden: bool, #[serde(default)] pub paused: bool,
+    /// Texts parked in the mailbox, delivered on their own once their chat is open again.
+    #[serde(default)] pub parked: Vec<Parked> }
 
 #[derive(Clone)]
 pub struct DaemonStore { pub paths: Paths }

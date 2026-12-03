@@ -15,6 +15,9 @@ pub struct Ports { pub agents: Arc<dyn Agents>, pub courier: Arc<dyn Courier> }
 
 type RelayTx = Arc<Mutex<Option<mpsc::Sender<ClientMsg>>>>;
 
+/// How often parked texts are checked against the open chats.
+const PARKED_CHECK: Duration = Duration::from_secs(20);
+
 /// At most this many `claude -p` deliveries run at once, across all chats.
 const MAX_PARALLEL_DELIVERIES: usize = 3;
 
@@ -59,6 +62,11 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
 
     tokio::spawn(api::serve(local, store.local_secret(), gate_tx.clone(), events.clone()));
     tokio::spawn(relay_loop(store.clone(), gate_tx.clone(), relay_tx.clone(), relink.clone()));
+    let tick_tx = gate_tx.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(PARKED_CHECK);
+        loop { every.tick().await; if tick_tx.send(GateInput::Tick).await.is_err() { break } }
+    });
 
     let mut gate = Gate::new(store.clone(), ports.agents.clone());
     let mut deliveries = Deliveries { queues: Default::default(), limit: Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_DELIVERIES)), courier: ports.courier.clone(), back: gate_tx.clone() };
@@ -85,6 +93,7 @@ pub async fn run(store: DaemonStore, ports: Ports, local: tokio::net::TcpListene
             }
             GateInput::Local(req) => gate.on_local(req),
             GateInput::Relay(msg) => gate.on_relay(msg),
+            GateInput::Tick => gate.tick(),
             GateInput::Delivery { pkg, chat, result } => {
                 log_delivery(&store, &chat, &match &result { Ok(()) => "entregue".to_string(), Err(e) => format!("falhou: {e}") });
                 gate.on_delivery(pkg, chat, result)
