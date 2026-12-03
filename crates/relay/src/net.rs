@@ -39,7 +39,14 @@ pub struct AppState {
     login: proto::msg::LoginBy,
     restricted: bool,
     releases: String,
+    /// Admin page sessions: SHA-256 of the cookie's token -> (admin e-mail, expiry in ms). Lost on restart.
+    admin: Arc<Mutex<HashMap<String, (String, u64)>>>,
 }
+
+const ADMIN_COOKIE: &str = "handoff_admin";
+const ADMIN_MS: u64 = 12 * 3_600_000;
+const DOWNLOAD_PAGE: &str = include_str!("../assets/download.html");
+const ADMIN_PAGE: &str = include_str!("../assets/admin.html");
 
 pub const AUTH_PER_MINUTE: usize = 10;
 
@@ -69,7 +76,7 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<std::net::IpAddr>, behind_pro
 
 impl AppState {
     pub fn new(hub: Hub, auth: Auth, clock: Arc<dyn Fn() -> u64 + Send + Sync>) -> AppState {
-        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default(), login: proto::msg::LoginBy::Host, restricted: false, releases: crate::install::RELEASES.into() }
+        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default(), login: proto::msg::LoginBy::Host, restricted: false, releases: crate::install::RELEASES.into(), admin: Arc::default() }
     }
 
     pub fn with_dist(mut self, dir: std::path::PathBuf) -> AppState { self.dist = Some(dir); self }
@@ -80,6 +87,9 @@ impl AppState {
     pub fn with_login(mut self, login: proto::msg::LoginBy, restricted: bool) -> AppState { self.login = login; self.restricted = restricted; self }
 
     /// Where `/download/` sends a PC for the programs when `dist` does not hold all five (`HANDOFF_RELEASES`).
+    /// The admins `admin_list` shows.
+    fn admins(&self) -> Vec<String> { self.auth.admins() }
+
     pub fn with_releases(mut self, url: String) -> AppState { self.releases = url.trim_end_matches('/').into(); self }
 
     /// Whether `/download/` serves the five programs from `dist` instead of sending to `releases`.
@@ -119,6 +129,98 @@ async fn install(State(st): State<AppState>, headers: HeaderMap) -> Response {
     }
 }
 
+/// The download page: what Handoff is and the three steps to install it, with the one-line installer pointing at
+/// this relay (the same address `install` uses).
+async fn home(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    let host = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok());
+    match crate::install::installer_base(st.public.as_deref(), host) {
+        Some(base) => page(DOWNLOAD_PAGE.replace("{{RELAY}}", &base)),
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+/// An HTML page that is never cached nor framed.
+fn page(html: String) -> Response {
+    use axum::http::header;
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store"), (header::X_FRAME_OPTIONS, "DENY")], html).into_response()
+}
+
+/// Whether the request's `Origin` names the same host as its `Host` header; a request without `Origin` is refused.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let get = |h: axum::http::header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
+    let origin = get(axum::http::header::ORIGIN).and_then(|o| o.split_once("://")).map(|(_, rest)| rest);
+    origin.is_some_and(|o| Some(o) == get(axum::http::header::HOST))
+}
+
+fn digest(token: &str) -> String { use sha2::Digest; base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, sha2::Sha256::digest(token.as_bytes())) }
+
+/// The admin e-mail of the request's session cookie, while the session is under 12 hours old and the address is
+/// still an admin; expired sessions are forgotten on the way.
+fn admin_of(s: &AppState, headers: &HeaderMap) -> Option<String> {
+    let token = headers.get_all(axum::http::header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(ADMIN_COOKIE).and_then(|r| r.strip_prefix('=')))?;
+    let now = (s.clock)();
+    let mut sessions = s.admin.lock().unwrap();
+    sessions.retain(|_, (_, exp)| *exp > now);
+    sessions.get(&digest(token)).map(|(e, _)| e.clone()).filter(|e| s.auth.is_admin(e))
+}
+
+/// The admin page's list: the signed-in admin, the entries it added, the ones from the relay's configuration and
+/// the admins.
+fn admin_list(s: &AppState, me: &str) -> Response {
+    Json(json!({ "eu": me, "extras": s.auth.extra_allow(), "fixas": s.auth.fixed_allow(), "admins": s.admins() })).into_response()
+}
+
+#[derive(Deserialize)]
+struct EntryReq { entrada: String }
+
+/// `POST /admin/api/codigo {email}`: sends a login code when the address is an admin, and answers 204 either way, so
+/// the page never tells who is an admin. Only from the relay's own page.
+async fn admin_code(State(s): State<AppState>, headers: HeaderMap, Json(r): Json<CodeReq>) -> Response {
+    if !same_origin(&headers) { return fail(StatusCode::FORBIDDEN, "origin") }
+    if !s.auth.is_admin(&r.email) { return StatusCode::NO_CONTENT.into_response() }
+    match s.auth.request_code((s.clock)(), &r.email) { Ok(()) => StatusCode::NO_CONTENT.into_response(), Err(e) => auth_error(e) }
+}
+
+/// `POST /admin/api/entrar {email, code}`: for an admin with the right code, a 12-hour session in an HttpOnly,
+/// SameSite=Strict cookie limited to `/admin` (and Secure on a public relay); a non-admin always gets `wrong_code`.
+async fn admin_login(State(s): State<AppState>, headers: HeaderMap, Json(r): Json<VerifyReq>) -> Response {
+    if !same_origin(&headers) { return fail(StatusCode::FORBIDDEN, "origin") }
+    if !s.auth.is_admin(&r.email) { return fail(StatusCode::UNAUTHORIZED, "wrong_code") }
+    let email = match s.auth.check_code((s.clock)(), &r.email, &r.code) { Ok(e) => e, Err(e) => return auth_error(e) };
+    let mut raw = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+    let token = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, raw);
+    s.admin.lock().unwrap().insert(digest(&token), (email.clone(), (s.clock)() + ADMIN_MS));
+    let secure = if s.public.is_some() { "; Secure" } else { "" };
+    let cookie = format!("{ADMIN_COOKIE}={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age={}{secure}", ADMIN_MS / 1000);
+    ([(axum::http::header::SET_COOKIE, cookie)], admin_list(&s, &email)).into_response()
+}
+
+/// `POST /admin/api/sair`: ends the session of the request's cookie.
+async fn admin_logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if !same_origin(&headers) { return fail(StatusCode::FORBIDDEN, "origin") }
+    if let Some(t) = headers.get_all(axum::http::header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(ADMIN_COOKIE).and_then(|r| r.strip_prefix('='))) { s.admin.lock().unwrap().remove(&digest(t)); }
+    ([(axum::http::header::SET_COOKIE, format!("{ADMIN_COOKIE}=; Path=/admin; Max-Age=0"))], StatusCode::NO_CONTENT).into_response()
+}
+
+/// `GET /admin/api/lista`: the list for a signed-in admin; `no_session` (401) otherwise.
+async fn admin_get(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    match admin_of(&s, &headers) { Some(me) => admin_list(&s, &me), None => fail(StatusCode::UNAUTHORIZED, "no_session") }
+}
+
+/// `POST /admin/api/lista {entrada}` adds an address or `@domain` (`bad_email` when it is neither); `DELETE` with the
+/// same body takes one of the added entries out. Both need a signed-in admin on the relay's own page and answer the
+/// list as it is after the change.
+async fn admin_edit(State(s): State<AppState>, method: axum::http::Method, headers: HeaderMap, Json(r): Json<EntryReq>) -> Response {
+    if !same_origin(&headers) { return fail(StatusCode::FORBIDDEN, "origin") }
+    let Some(me) = admin_of(&s, &headers) else { return fail(StatusCode::UNAUTHORIZED, "no_session") };
+    if method == axum::http::Method::DELETE { s.auth.remove_allow(&r.entrada); }
+    else if let Err(e) = s.auth.add_allow(&r.entrada) { return auth_error(e) }
+    admin_list(&s, &me)
+}
+
 /// One of the programs: read from `dist` when it holds all five, else a temporary redirect to the same name under
 /// `releases`; any other name is 404.
 async fn download(State(st): State<AppState>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
@@ -156,6 +258,8 @@ pub fn router(state: AppState) -> Router {
     let login = Router::new()
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))
+        .route("/admin/api/codigo", post(admin_code))
+        .route("/admin/api/entrar", post(admin_login))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), limited));
     Router::new()
         .merge(login)
@@ -163,6 +267,11 @@ pub fn router(state: AppState) -> Router {
         .route("/install", get(install))
         .route("/info", get(|State(s): State<AppState>| async move { Json(s.info()) }))
         .route("/download/{name}", get(download))
+        .route("/", get(home))
+        .route("/orb.png", get(|| async { ([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, "public, max-age=86400")], crate::auth::ORB_PNG) }))
+        .route("/admin", get(|| async { page(ADMIN_PAGE.to_string()) }))
+        .route("/admin/api/lista", get(admin_get).post(admin_edit).delete(admin_edit))
+        .route("/admin/api/sair", post(admin_logout))
         .with_state(state)
 }
 

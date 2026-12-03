@@ -1,5 +1,6 @@
 //! `relay`: HANDOFF_BIND (127.0.0.1:8787), HANDOFF_DB (./relay.redb), HANDOFF_SMTP_URL (unset = codes printed to stderr),
-//! HANDOFF_CODES_FILE (codes also appended there), HANDOFF_DIST (folder `/download/` serves the programs from).
+//! HANDOFF_CODES_FILE (codes also appended there), HANDOFF_DIST (folder `/download/` serves the programs from),
+//! HANDOFF_ADMINS (e-mails, comma-separated, that sign in to `/admin` to change who may log in).
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,6 +26,8 @@ async fn main() -> anyhow::Result<()> {
     let mut auth = Auth::new(store.clone(), mailer).with_daily_cap(cap);
     let allow = relay::auth::allow_list(std::env::var("HANDOFF_ALLOW").ok().as_deref(), public.is_some())?;
     if let Some(list) = &allow { auth = auth.with_allow(list) }
+    let admins: Vec<String> = std::env::var("HANDOFF_ADMINS").unwrap_or_default().split([',', ' ']).filter(|e| !e.is_empty()).map(str::to_string).collect();
+    auth = auth.with_admins(&admins);
     let login = if std::env::var("HANDOFF_SMTP_URL").is_ok() { proto::msg::LoginBy::Email } else { proto::msg::LoginBy::Host };
     let mut state = AppState::new(Hub::new(Timings::default(), store), auth, clock).with_login(login, allow.is_some());
     let dist = std::env::var_os("HANDOFF_DIST").map(std::path::PathBuf::from);

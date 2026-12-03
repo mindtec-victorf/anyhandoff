@@ -129,12 +129,12 @@ pub enum AuthError { BadEmail, NotAllowed, TooSoon, DailyLimit, NoCode, Expired,
 
 struct Pending { code: String, sent_at: u64, attempts: u8 }
 
-pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>>, issued: Mutex<HashMap<String, Vec<u64>>>, sent: Mutex<Vec<u64>>, daily_cap: usize, allow: Option<Vec<String>> }
+pub struct Auth { store: Arc<dyn Store>, mailer: Arc<dyn Mailer>, codes: Mutex<HashMap<String, Pending>>, issued: Mutex<HashMap<String, Vec<u64>>>, sent: Mutex<Vec<u64>>, daily_cap: usize, allow: Option<Vec<String>>, admins: Vec<String> }
 
 fn hash(token: &str) -> String { B64URL.encode(Sha256::digest(token.as_bytes())) }
 
 impl Auth {
-    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default(), issued: Mutex::default(), sent: Mutex::default(), daily_cap: DEFAULT_MAX_CODES_PER_DAY, allow: None } }
+    pub fn new(store: Arc<dyn Store>, mailer: Arc<dyn Mailer>) -> Auth { Auth { store, mailer, codes: Mutex::default(), issued: Mutex::default(), sent: Mutex::default(), daily_cap: DEFAULT_MAX_CODES_PER_DAY, allow: None, admins: Vec::new() } }
 
     /// Sends at most `cap` codes in any 24 hours across every address; past it `request_code` answers `DailyLimit`.
     pub fn with_daily_cap(mut self, cap: usize) -> Auth { self.daily_cap = cap; self }
@@ -146,10 +146,54 @@ impl Auth {
         self
     }
 
-    /// Whether the normalized `email` is admitted by the list given to `with_allow`.
+    /// The addresses that may open the admin page (`HANDOFF_ADMINS`); they are always admitted to log in too.
+    pub fn with_admins(mut self, emails: &[String]) -> Auth {
+        self.admins = emails.iter().filter_map(|e| normalize_email(e)).collect();
+        self
+    }
+
+    /// Whether the normalized `email` is admitted: always when it is an admin; otherwise every address when there is
+    /// no `with_allow` list, else the addresses matching an entry of that list or of the store's `extra_allow`.
     fn allowed(&self, email: &str) -> bool {
         let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
-        self.allow.as_ref().is_none_or(|l| l.iter().any(|e| e.strip_prefix('@').map_or(e == email, |d| d == domain)))
+        let admits = |e: &String| e.strip_prefix('@').map_or(e == email, |d| d == domain);
+        self.is_admin(email) || self.allow.as_ref().is_none_or(|l| l.iter().any(admits) || self.store.extra_allow().iter().any(admits))
+    }
+
+    /// The `with_admins` addresses, normalized.
+    pub fn admins(&self) -> Vec<String> { self.admins.clone() }
+
+    /// Whether `email` (normalized or not) is one of the `with_admins` addresses.
+    pub fn is_admin(&self, email: &str) -> bool { normalize_email(email).is_some_and(|e| self.admins.contains(&e)) }
+
+    /// The `with_allow` entries, which only the relay's configuration changes; empty when every address is admitted.
+    pub fn fixed_allow(&self) -> Vec<String> { self.allow.clone().unwrap_or_default() }
+
+    /// The entries the admin page added, in the order they were added.
+    pub fn extra_allow(&self) -> Vec<String> { self.store.extra_allow() }
+
+    /// Adds `raw` to the admin page's entries: an address (normalized) or `@domain` (lower-cased, with a dot and only
+    /// letters, digits, `-` and `.`). An entry already there is left as it is. `BadEmail` for anything else.
+    pub fn add_allow(&self, raw: &str) -> Result<String, AuthError> {
+        let raw = raw.trim().to_lowercase();
+        let entry = match raw.strip_prefix('@') {
+            Some(d) if d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') => raw.clone(),
+            Some(_) => return Err(AuthError::BadEmail),
+            None => normalize_email(&raw).ok_or(AuthError::BadEmail)?,
+        };
+        let mut list = self.store.extra_allow();
+        if !list.contains(&entry) { list.push(entry.clone()); self.store.set_extra_allow(&list) }
+        Ok(entry)
+    }
+
+    /// Takes `entry` out of the admin page's entries; whether it was there.
+    pub fn remove_allow(&self, entry: &str) -> bool {
+        let entry = entry.trim().to_lowercase();
+        let mut list = self.store.extra_allow();
+        let before = list.len();
+        list.retain(|e| *e != entry);
+        if list.len() != before { self.store.set_extra_allow(&list) }
+        list.len() != before
     }
 
     /// Sends a fresh code to an admitted `email`. Errors: `BadEmail`, `NotAllowed` (no email is sent), `TooSoon`
@@ -176,7 +220,10 @@ impl Auth {
         Ok(())
     }
 
-    pub fn verify(&self, now_ms: u64, email: &str, code: &str) -> Result<String, AuthError> {
+    /// Uses up the pending code of `email` when `code` matches it, returning the normalized address. Errors:
+    /// `BadEmail`, `NoCode` (none pending), `Expired` (older than 10 minutes), `TooManyAttempts` (5 wrong tries
+    /// already), `WrongCode` (counted as a try).
+    pub fn check_code(&self, now_ms: u64, email: &str, code: &str) -> Result<String, AuthError> {
         let email = normalize_email(email).ok_or(AuthError::BadEmail)?;
         let mut codes = self.codes.lock().unwrap();
         let p = codes.get_mut(&email).ok_or(AuthError::NoCode)?;
@@ -184,6 +231,12 @@ impl Auth {
         if p.attempts >= MAX_ATTEMPTS { return Err(AuthError::TooManyAttempts); }
         if !bool::from(p.code.as_bytes().ct_eq(code.trim().as_bytes())) { p.attempts += 1; return Err(AuthError::WrongCode); }
         codes.remove(&email);
+        Ok(email)
+    }
+
+    /// `check_code`, then a new login token for the address, which replaces every older token of it.
+    pub fn verify(&self, now_ms: u64, email: &str, code: &str) -> Result<String, AuthError> {
+        let email = self.check_code(now_ms, email, code)?;
         let mut raw = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut raw);
         let token = B64URL.encode(raw);
@@ -281,6 +334,35 @@ mod tests {
         let t = open.verify(1, "c@x.com", &mail.last()).unwrap();
         assert!(open.email_for(&t).is_some(), "no list: everyone");
         assert_eq!(Auth::new(store, mail).with_allow(&["@y.com".into()]).email_for(&t), None);
+    }
+
+    #[test]
+    fn the_admin_page_lets_more_in_and_admins_are_always_in() {
+        let (auth, mail) = auth_with_capture();
+        let auth = auth.with_allow(&["@ifsolucoes.com".into()]).with_admins(&["Chefe@Outro.com".into()]);
+        assert!(auth.is_admin(" chefe@outro.com") && !auth.is_admin("a@ifsolucoes.com"));
+        assert!(auth.request_code(0, "chefe@outro.com").is_ok(), "an admin off the list still gets a code");
+        assert!(matches!(auth.request_code(0, "amigo@x.com"), Err(AuthError::NotAllowed)));
+        assert_eq!(auth.add_allow(" Amigo@X.com ").unwrap(), "amigo@x.com");
+        assert_eq!(auth.add_allow("amigo@x.com").unwrap(), "amigo@x.com");
+        assert_eq!(auth.add_allow("@Turma.dev").unwrap(), "@turma.dev");
+        for bad in ["@", "@x", "@.x.com", "@a b.com", "ninguem", ""] { assert!(auth.add_allow(bad).is_err(), "{bad}") }
+        assert_eq!(auth.extra_allow(), vec!["amigo@x.com".to_string(), "@turma.dev".into()]);
+        auth.request_code(0, "amigo@x.com").unwrap();
+        let t = auth.verify(1, "amigo@x.com", &mail.last()).unwrap();
+        assert!(auth.request_code(0, "b@turma.dev").is_ok());
+        assert!(auth.remove_allow("AMIGO@x.com") && !auth.remove_allow("amigo@x.com"));
+        assert_eq!(auth.email_for(&t), None, "out of the list, out of the relay");
+        assert_eq!(auth.fixed_allow(), vec!["@ifsolucoes.com".to_string()]);
+    }
+
+    #[test]
+    fn checking_a_code_uses_it_up_without_a_token() {
+        let (auth, mail) = auth_with_capture();
+        auth.request_code(0, "c@x.com").unwrap();
+        let code = mail.last();
+        assert_eq!(auth.check_code(1, " C@x.com", &code).unwrap(), "c@x.com");
+        assert!(matches!(auth.verify(2, "c@x.com", &code), Err(AuthError::NoCode)));
     }
 
     #[test]
