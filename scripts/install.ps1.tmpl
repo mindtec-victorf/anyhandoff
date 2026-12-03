@@ -7,23 +7,68 @@
   $ProgressPreference = "SilentlyContinue"
   $relay = "{{RELAY}}"
   $dir = Join-Path $env:LOCALAPPDATA "Handoff"
-  $estado = @{ pendente = 0 }
+  $estado = @{ pendente = 0; faltam = @() }
+  $saida = [Console]::OutputEncoding
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  $nomes = @{ "controle inteligente" = "Controle Inteligente"; programas = "Programas"; "claude code" = "Claude Code"; "atalhos e bandeja" = "Atalhos e bandeja"; instalador = "Instalador"; daemon = "Serviço"; relay = "Relay"; conta = "Conta"; claude = "Claude"; chats = "Chats" }
   function Linha($tipo, $passo, $texto) {
-    Write-Host "$tipo ${passo}: $texto"
-    if ($tipo -in "PESSOA", "ERRO") { $estado.pendente++ }
+    $marca, $cor = switch ($tipo) { "PESSOA" { "!", "Yellow" } "ERRO" { "×", "Red" } "AVISO" { "!", "DarkYellow" } default { "√", "Green" } }
+    $nome = if ($nomes.ContainsKey($passo)) { $nomes[$passo] } else { $passo }
+    Write-Host "  " -NoNewline
+    Write-Host $marca -ForegroundColor $cor -NoNewline
+    Write-Host (" {0,-22}" -f $nome) -NoNewline
+    Write-Host $texto -ForegroundColor Gray
+    if ($tipo -in "PESSOA", "ERRO") { $estado.pendente++; $estado.faltam += $nome }
   }
+  function Regua { Write-Host ("  " + ("─" * 64)) -ForegroundColor DarkGray }
   function Fim {
-    if ($estado.pendente -eq 0) { Write-Host "RESULTADO PRONTO"; $global:LASTEXITCODE = 0 }
-    else { Write-Host "RESULTADO PENDENTE"; $global:LASTEXITCODE = 1 }
+    Regua
+    if ($estado.pendente -eq 0) {
+      Write-Host "  √ Tudo pronto." -ForegroundColor Green
+      Write-Host "    O Handoff está na bandeja, perto do relógio." -ForegroundColor Gray
+    } else {
+      Write-Host "  ! Falta: $($estado.faltam -join ', ')." -ForegroundColor Yellow
+      Write-Host "    Faça o que as linhas em amarelo ou vermelho pedem e rode a mesma linha de instalação de novo." -ForegroundColor Gray
+    }
+    Write-Host ""
+    if ($estado.pendente -eq 0) { Write-Host "RESULTADO PRONTO" -ForegroundColor DarkGray; $global:LASTEXITCODE = 0 }
+    else { Write-Host "RESULTADO PENDENTE" -ForegroundColor DarkGray; $global:LASTEXITCODE = 1 }
+    [Console]::OutputEncoding = $saida
   }
+  $vt = $Host.UI.SupportsVirtualTerminal
+  $e = [char]27
+  $anim = @{}
+  function Parar {
+    if ($anim.ps) { $anim.ps.Stop(); $anim.ps.Dispose(); $anim.ps = $null; [Console]::Write("$e" + "7$e[r$e" + "8") }
+  }
+  if ($vt) { [Console]::Write("$e[2J$e[3J$e[H") }
+  $orbe = if ($vt) { @({{ORB_COR}}) } else { @({{ORB}}) }
+  $lado = @("", "handoff", $relay, "", "INSTALAÇÃO NO WINDOWS", "os seus chats do Claude Code", "conversando com os dos seus colegas")
+  Write-Host ""
+  for ($i = 0; $i -lt $orbe.Count; $i++) {
+    if ($vt) { Write-Host ("  " + $orbe[$i] + "   ") -NoNewline } else { Write-Host ("  " + $orbe[$i] + "   ") -ForegroundColor Cyan -NoNewline }
+    $t = if ($i -lt $lado.Count) { $lado[$i] } else { "" }
+    $c = switch ($i) { 1 { "White" } 2 { "Cyan" } 4 { "DarkGray" } default { "Gray" } }
+    Write-Host $t -ForegroundColor $c
+  }
+  Write-Host ""
+  if ($vt) {
+    foreach ($q in @({{ORB_QUADROS}})) { [Console]::Write($q); Start-Sleep -Milliseconds 70 }
+    [Console]::Write("$e[13r$e[13;1H")
+    $anim.ps = [powershell]::Create()
+    [void]$anim.ps.AddScript({ param($giro) while ($true) { foreach ($q in $giro) { [Console]::Write($q); Start-Sleep -Milliseconds 200 } } }).AddArgument(@({{ORB_GIRO}}))
+    [void]$anim.ps.BeginInvoke()
+  }
+  Regua
   try {
     $sac = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
-    if ($sac -in 1, 2) {
-      Linha PESSOA "controle inteligente" "o Controle Inteligente de Aplicativos está ligado e bloqueia o Handoff, que ainda não tem assinatura digital. Peça à pessoa para abrir Segurança do Windows > Controle de aplicativos e do navegador > Configurações do Controle Inteligente de Aplicativos e escolher Desativado, avisando que religar só reinstalando o Windows. Depois rode o convite de novo."
+    if ($sac -eq 1) {
+      Linha PESSOA "controle inteligente" "está ligado e bloqueia o Handoff, que ainda não tem assinatura digital. Abra Segurança do Windows > Controle de aplicativos e do navegador > Configurações do Controle Inteligente de Aplicativos e escolha Desativado (religar só reinstalando o Windows). Depois rode a instalação de novo."
       Fim
       return
     }
-    Linha OK "controle inteligente" "desligado"
+    if ($sac -eq 2) { Linha AVISO "controle inteligente" "em avaliação: hoje não bloqueia. Se o Windows ligá-lo sozinho, o Handoff deixa de abrir e é preciso desativá-lo." }
+    else { Linha OK "controle inteligente" "desligado" }
 
     $running = { Get-Process handoff-tray, handoffd, handoff-mcp, relay -ErrorAction SilentlyContinue }
     & $running | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -82,13 +127,16 @@
     }
     Linha FEITO "atalhos e bandeja" "handoff no PATH, atalhos no Iniciar e na inicialização, bandeja aberta"
 
+    Regua
     foreach ($l in (& $probe doctor)) {
-      Write-Host $l
-      if ("$l" -match '^(PESSOA|ERRO) ') { $estado.pendente++ }
+      if ("$l" -match '^(OK|PESSOA|ERRO) ([^:]+): (.*)$') { Linha $Matches[1] $Matches[2] $Matches[3] } else { Write-Host "  $l" }
     }
-    if ($estado.pendente -eq 0) { & $probe prompt | Write-Host }
+    if ($estado.pendente -eq 0) { Regua; & $probe prompt | Write-Host }
   } catch {
     Linha ERRO instalador $_.Exception.Message
+  } finally {
+    Parar
   }
+
   Fim
 }
