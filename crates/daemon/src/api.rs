@@ -16,6 +16,8 @@ pub enum GateInput {
     Local(LocalReq),
     Relay(ServerMsg),
     Delivery { pkg: Option<String>, chat: String, result: Result<(), String> },
+    /// The periodic check that delivers parked texts whose chat is open again.
+    Tick,
 }
 
 #[derive(Clone)]

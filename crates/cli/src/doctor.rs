@@ -80,11 +80,12 @@ async fn gather() -> Facts {
     Facts { daemon: true, relay, relay_info, email, claude: (claude.0, check), chats }
 }
 
-/// `HANDOFF_RELAY`, else the `relay` field of `config.json` in the Handoff folder.
+/// The relay the daemon uses: the `relay` field of `config.json` in the Handoff folder, else `HANDOFF_RELAY`.
+/// The daemon writes `HANDOFF_RELAY` into `config.json` when it starts, so a stale variable in this shell never wins.
 fn relay_url() -> Option<String> {
-    if let Ok(r) = std::env::var("HANDOFF_RELAY") { return Some(r) }
-    let s = std::fs::read_to_string(crate::handoff_dir().join("config.json")).ok()?;
-    serde_json::from_str::<serde_json::Value>(&s).ok()?["relay"].as_str().map(str::to_string)
+    let cfg = std::fs::read_to_string(crate::handoff_dir().join("config.json")).ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()?["relay"].as_str().map(str::to_string));
+    cfg.or_else(|| std::env::var("HANDOFF_RELAY").ok())
 }
 
 /// Whether the relay at `url` answers within 5 s: `GET /install` returns 200 for `http`, a TCP connection opens for `https`.

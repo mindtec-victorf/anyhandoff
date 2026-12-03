@@ -9,6 +9,10 @@ use super::{Action, Gate};
 use crate::paths::sender_name;
 
 pub(crate) const PARKED: &str = "conexão ";
+/// The probe a `ping` sends through a connection, and the two answers the other side's daemon gives; none reaches a chat.
+const PROBE: &str = "⚠ [Handoff] sonda";
+const PROBE_OPEN: &str = "⚠ [Handoff] sonda: chat aberto";
+const PROBE_CLOSED: &str = "⚠ [Handoff] sonda: chat fechado";
 const LIST_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Gate {
@@ -37,10 +41,15 @@ impl Gate {
         if c.a == me { (c.b.clone(), c.b_chat.clone()) } else { (c.a.clone(), c.a_chat.clone()) }
     }
 
-    /// Asks the relay whether the other side of `conn` is online; its `Pong` reaches the app as `PeerState`.
-    pub(crate) fn ping(&self, conn: String) -> Vec<Action> {
+    /// Asks the relay whether the other side of `conn` is online (its `Pong` reaches the app as `PeerState`) and asks
+    /// the other side's daemon, with a probe, whether the linked chat is open (its answer reaches the app as `PeerChat`).
+    pub(crate) fn ping(&mut self, conn: String) -> Vec<Action> {
         match self.link_of(&conn) {
-            Some(_) => vec![Action::Relay(ClientMsg::Ping { conn })],
+            Some(_) => {
+                let mut out = vec![Action::Relay(ClientMsg::Ping { conn: conn.clone() })];
+                out.extend(self.say(conn, PROBE.into()));
+                out
+            }
             None => vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })],
         }
     }
@@ -75,7 +84,12 @@ impl Gate {
         let at = self.stamp();
         let sealed = (seal(&self.keys, &mine, &super::pkg_ctx(&pkg, "summary"), at, summary.as_bytes()), seal(&self.keys, &mine, &super::pkg_ctx(&pkg, "body"), at, &body));
         match sealed {
-            (Ok(summary), Ok(body)) => vec![Action::Relay(ClientMsg::Park { conn, pkg, summary, body })],
+            (Ok(summary), Ok(body)) => {
+                self.state.parked.push(crate::store::Parked { pkg: pkg.clone(), conn: conn.clone() });
+                self.store.set_state(&self.state);
+                self.mailbox += 1;
+                vec![Action::Relay(ClientMsg::Park { conn, pkg, summary, body })]
+            }
             _ => vec![],
         }
     }
@@ -107,6 +121,11 @@ impl Gate {
         }
         self.store.set_state(&self.state);
         let Ok(text) = String::from_utf8(o.data) else { return vec![] };
+        if text == PROBE {
+            let open = !self.state.paused && self.agents.list().is_some_and(|c| self.chat_in(&conn, &c).is_some());
+            return self.say(conn, if open { PROBE_OPEN } else { PROBE_CLOSED }.into());
+        }
+        if text == PROBE_OPEN || text == PROBE_CLOSED { return vec![Action::Ui(LocalEvent::PeerChat { conn, open: text == PROBE_OPEN })] }
         if self.state.paused { return self.park(conn, &text) }
         let chats = self.agents.list().or_else(|| { std::thread::sleep(LIST_RETRY); self.agents.list() });
         let Some(my_chat) = chats.as_deref().and_then(|c| self.chat_in(&conn, c)) else {
@@ -133,6 +152,62 @@ impl Gate {
             self.store.set_state(&self.state);
         }
         Some(now.name.clone())
+    }
+
+    /// The open local chat called `chat` or with session id `chat`, as its current name; otherwise the error
+    /// `no_such_chat:` followed by the open chats, as an error event. A failed chat listing accepts `chat` as given.
+    pub(crate) fn resolve_chat(&self, chat: &str) -> Result<String, Box<Action>> {
+        let Some(chats) = self.agents.list() else { return Ok(chat.to_string()) };
+        match chats.iter().find(|c| c.name == chat || (!chat.is_empty() && c.session_id == chat)) {
+            Some(c) => Ok(c.name.clone()),
+            None => Err(Box::new(Action::Ui(LocalEvent::Error { code: format!("no_such_chat: \"{chat}\" não está aberto; chats abertos: {}", chats.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" | ")) }))),
+        }
+    }
+
+    /// Forgets that mailbox package `pkg` holds a parked text.
+    pub(crate) fn unpark(&mut self, pkg: &str) {
+        let before = self.state.parked.len();
+        self.state.parked.retain(|p| p.pkg != pkg);
+        if self.state.parked.len() != before { self.store.set_state(&self.state) }
+    }
+
+    /// Asks the relay for mailbox package `pkg`, to be delivered into the open chat `chat` (name or session id) on arrival.
+    pub(crate) fn mail_to(&mut self, pkg: String, chat: &str) -> Vec<Action> {
+        let chat = match self.resolve_chat(chat) { Ok(c) => c, Err(e) => return vec![*e] };
+        self.unpark(&pkg);
+        self.redeliver.insert(pkg.clone(), chat);
+        vec![Action::Relay(ClientMsg::OpenMail { pkg })]
+    }
+
+    /// Moves this side of `conn` to the open chat `chat` (name or session id), then delivers the texts parked for it.
+    pub(crate) fn rechat(&mut self, conn: String, chat: &str) -> Vec<Action> {
+        let Some(chats) = self.agents.list() else { return vec![Action::Ui(LocalEvent::Error { code: "chat_list_failed".into() })] };
+        let Some(c) = chats.iter().find(|c| c.name == chat || (!chat.is_empty() && c.session_id == chat)).cloned() else {
+            return vec![self.resolve_chat(chat).err().map_or(Action::Ui(LocalEvent::Error { code: "no_such_chat".into() }), |e| *e)];
+        };
+        let Some(l) = self.state.conns.iter_mut().find(|l| l.conn.id == conn) else { return vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })] };
+        (l.my_chat, l.my_chat_id) = (c.name, c.session_id);
+        self.store.set_state(&self.state);
+        let mut out = vec![Action::Ui(self.state_event())];
+        out.extend(self.tick());
+        out
+    }
+
+    /// Asks the relay for every parked text whose chat is open again, to deliver it there; drops those whose
+    /// connection has ended (they stay in the mailbox). Nothing while paused, or when the chat listing fails.
+    pub fn tick(&mut self) -> Vec<Action> {
+        if self.state.parked.is_empty() || self.state.paused { return vec![] }
+        let Some(chats) = self.agents.list() else { return vec![] };
+        let mut out = vec![];
+        for p in std::mem::take(&mut self.state.parked) {
+            if self.link_of(&p.conn).is_none() { continue }
+            match self.chat_in(&p.conn, &chats) {
+                Some(chat) => { self.redeliver.insert(p.pkg.clone(), chat); out.push(Action::Relay(ClientMsg::OpenMail { pkg: p.pkg })) }
+                None => self.state.parked.push(p),
+            }
+        }
+        self.store.set_state(&self.state);
+        out
     }
 
     pub(crate) fn ended(&mut self, conn: String) -> Vec<Action> {
@@ -213,7 +288,9 @@ mod tests {
     #[test]
     fn ping_asks_the_relay_and_the_pong_reaches_the_app() {
         let (_d, mut g, _peer) = linked();
-        assert_eq!(g.on_local(LocalReq::Ping { conn: "k1".into() }), vec![Action::Relay(ClientMsg::Ping { conn: "k1".into() })]);
+        let out = g.on_local(LocalReq::Ping { conn: "k1".into() });
+        assert_eq!(out[0], Action::Relay(ClientMsg::Ping { conn: "k1".into() }));
+        assert_eq!(peer_text(&out, &_peer), super::PROBE, "the probe rides along");
         assert_eq!(g.on_local(LocalReq::Ping { conn: "zz".into() }), vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })]);
         assert_eq!(g.on_relay(ServerMsg::Pong { conn: "k1".into(), online: false }), vec![Action::Ui(LocalEvent::PeerState { conn: "k1".into(), online: false })]);
     }
@@ -245,6 +322,64 @@ mod tests {
         assert!(notice.contains("indisponível") && notice.contains("caixa postal"), "{notice}");
         let log = std::fs::read_to_string(g.store.paths.file("deliveries.log")).unwrap_or_default();
         assert!(log.contains("chat não encontrado") && log.contains("Docs FA [id-Docs FA]"), "{log}");
+    }
+
+    #[test]
+    fn a_probe_is_answered_by_the_daemon_and_never_reaches_a_chat() {
+        let (_d, mut g, peer) = linked();
+        let out = from_peer(&mut g, &peer, 1, super::PROBE);
+        assert!(!delivered(&out), "{out:?}");
+        assert_eq!(peer_text(&out, &peer), super::PROBE_OPEN);
+        (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
+        let out = from_peer(&mut g, &peer, 2, super::PROBE);
+        assert_eq!(peer_text(&out, &peer), super::PROBE_CLOSED);
+        assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Park { .. }))), "{out:?}");
+        assert_eq!(from_peer(&mut g, &peer, 3, super::PROBE_OPEN), vec![Action::Ui(LocalEvent::PeerChat { conn: "k1".into(), open: true })]);
+    }
+
+    #[test]
+    fn a_parked_text_is_delivered_when_its_chat_comes_back() {
+        let agents = std::sync::Arc::new(crate::ports::fakes::FakeAgents::with(&["Docs FA"]));
+        let (_d, mut g) = crate::gate::testkit::gate_with(agents.clone());
+        g.link(Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas".into() }, "Docs FA".into(), String::new());
+        let peer = KeyPair::generate();
+        g.on_relay(ServerMsg::Pubkey { email: "c@m.com".into(), pubkey: Some(peer.public_b64()) });
+        let restarting = agents.0.lock().unwrap().remove(0);
+        let out = from_peer(&mut g, &peer, 1, "oi");
+        let (pkg, summary, body) = out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Park { pkg, summary, body, .. }) => Some((pkg.clone(), summary.clone(), body.clone())), _ => None }).expect("no Park");
+        assert_eq!(g.store.state().parked.len(), 1, "kept on disk");
+        assert!(g.tick().is_empty(), "the chat is still gone");
+        agents.0.lock().unwrap().push(restarting);
+        assert_eq!(g.tick(), vec![Action::Relay(ClientMsg::OpenMail { pkg: pkg.clone() })]);
+        assert!(g.store.state().parked.is_empty());
+        let out = g.on_relay(ServerMsg::Incoming { pkg, from: "c@m.com".into(), from_chat: "Telas".into(), kind: proto::msg::Kind::Loose, summary, body, from_mailbox: true });
+        assert!(out.iter().any(|a| matches!(a, Action::Deliver { chat, text, .. } if chat == "Docs FA" && text.contains("oi") && text.contains("say k1"))), "{out:?}");
+    }
+
+    #[test]
+    fn mailbox_items_go_into_a_chat_by_name_or_id_and_unknown_chats_are_refused() {
+        let (_d, mut g, _peer) = linked();
+        assert_eq!(g.on_local(LocalReq::MailTo { pkg: "p1".into(), chat: "id-Docs FA".into() }), vec![Action::Relay(ClientMsg::OpenMail { pkg: "p1".into() })]);
+        assert_eq!(g.redeliver.get("p1").map(String::as_str), Some("Docs FA"));
+        let out = g.on_local(LocalReq::MailTo { pkg: "p2".into(), chat: "Nenhum".into() });
+        assert!(matches!(&out[..], [Action::Ui(LocalEvent::Error { code })] if code.starts_with("no_such_chat") && code.contains("Telas do FA")), "{out:?}");
+    }
+
+    #[test]
+    fn a_connection_moves_to_another_chat() {
+        let (_d, mut g, _peer) = linked();
+        let out = g.on_local(LocalReq::Rechat { conn: "k1".into(), chat: "Telas do FA".into() });
+        assert!(matches!(&out[0], Action::Ui(LocalEvent::State { conns, .. }) if conns[0].my_chat == "Telas do FA"), "{out:?}");
+        assert_eq!(g.store.state().conns[0].my_chat_id, "id-Telas do FA");
+        assert!(matches!(&g.on_local(LocalReq::Rechat { conn: "k1".into(), chat: "Nenhum".into() })[..], [Action::Ui(LocalEvent::Error { .. })]));
+        assert!(matches!(&g.on_local(LocalReq::Rechat { conn: "zz".into(), chat: "Docs FA".into() })[..], [Action::Ui(LocalEvent::Error { code })] if code == "no_such_conn"));
+    }
+
+    #[test]
+    fn pairing_from_a_chat_that_does_not_exist_is_refused() {
+        let (_d, mut g) = gate();
+        let out = g.on_local(LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Instalar skills".into(), new: false });
+        assert!(matches!(&out[..], [Action::Ui(LocalEvent::Error { code })] if code.starts_with("no_such_chat")), "{out:?}");
     }
 
     #[test]

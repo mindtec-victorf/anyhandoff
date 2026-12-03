@@ -8,13 +8,21 @@ pub fn ai_prompt(email: &str, cli: &str) -> String {
 
 - Pedir para conversar com alguém (a pessoa aceita na tela dela em 2 min; se não aceitar, fica na caixa postal):
   handoff pair email@da.pessoa 'resumo curto' 'a mensagem' --chat 'nome exato deste chat'
+  O --chat aceita o nome deste chat ou o id da sessão; se não existir, o comando recusa e lista os chats abertos.
   Para anexar arquivos: acrescente --file 'caminho' (um por arquivo).
   Se este chat já conversa com essa pessoa, a mensagem vai pela conexão aberta; para abrir outra, acrescente --nova.
 - Responder numa conversa já aberta (a conexão vem no rodapé de cada mensagem recebida):
   handoff say <conexão> 'sua resposta'
   Se a outra ponta estiver fora do ar, o comando avisa que a mensagem não foi entregue.
-- Saber se a outra ponta de uma conversa está no ar:
+- Saber se a outra ponta de uma conversa está no ar e com o chat aberto:
   handoff ping <conexão>
+- Ver a caixa postal (o que chegou quando o chat estava fechado), entregar um item num chat ou apagá-lo:
+  handoff mailbox
+  handoff mailbox open <item> --chat 'nome deste chat'
+  handoff mailbox discard <item>
+  O que fica na caixa postal porque o chat estava fechado é entregue sozinho quando o chat volta.
+- Mudar o chat deste lado de uma conexão (por exemplo, depois de reiniciar ou renomear o chat):
+  handoff rechat <conexão> --chat 'nome deste chat'
 - Pegar um pacote que chegou para este PC:
   handoff take
 - Encerrar uma conversa:
@@ -35,7 +43,7 @@ mod tests {
 
     #[test] fn the_prompt_teaches_every_command() {
         let p = ai_prompt("alice@ifsolucoes.com", "C:/Users/Alice/AppData/Local/Handoff/handoff.exe");
-        for s in ["alice@ifsolucoes.com", "handoff pair", "handoff say", "handoff take", "handoff end", "handoff ping", "--chat", "'"] { assert!(p.contains(s), "{s}") }
+        for s in ["alice@ifsolucoes.com", "handoff pair", "handoff say", "handoff take", "handoff end", "handoff ping", "handoff mailbox", "handoff rechat", "--chat", "'"] { assert!(p.contains(s), "{s}") }
         assert!(p.contains("Só chats do Claude recebem"));
     }
     #[test] fn the_commands_run_in_any_shell() {

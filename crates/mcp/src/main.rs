@@ -26,7 +26,13 @@ fn tools() -> Value {
         {"name": "handoff_take", "description": "Take the most recent package received and not yet delivered to a chat (\"pega o pacote\").",
          "inputSchema": {"type": "object", "required": ["my_chat"], "properties": {"from_email": s("Only from this sender (optional)."), "my_chat": s(MY_CHAT)}}},
         {"name": "handoff_end", "description": "End a connection.", "inputSchema": {"type": "object", "required": ["conn"], "properties": {"conn": s("Connection id.")}}},
-        {"name": "handoff_ping", "description": "Whether the other side of a connection is online right now (its PC on and connected to the relay).", "inputSchema": {"type": "object", "required": ["conn"], "properties": {"conn": s("Connection id.")}}}
+        {"name": "handoff_ping", "description": "Whether the other side of a connection is online right now (its PC on and connected to the relay) and whether its chat is open to receive.", "inputSchema": {"type": "object", "required": ["conn"], "properties": {"conn": s("Connection id.")}}},
+        {"name": "handoff_mailbox", "description": "List this PC's mailbox: packages and texts that could not reach a chat when they arrived.", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "handoff_mail_to", "description": "Deliver a mailbox item into an open chat of this PC (taking it off the mailbox). Waits for the delivery.",
+         "inputSchema": {"type": "object", "required": ["pkg", "chat"], "properties": {"pkg": s("Mailbox item id (from handoff_mailbox)."), "chat": s("The chat's name or session id; usually your own.")}}},
+        {"name": "handoff_mail_discard", "description": "Delete a mailbox item.", "inputSchema": {"type": "object", "required": ["pkg"], "properties": {"pkg": s("Mailbox item id.")}}},
+        {"name": "handoff_rechat", "description": "Move this side of a connection to another open chat (e.g. after a restart or rename); texts parked for it are then delivered there.",
+         "inputSchema": {"type": "object", "required": ["conn", "chat"], "properties": {"conn": s("Connection id."), "chat": s("The chat's name or session id.")}}}
     ])
 }
 
@@ -44,6 +50,10 @@ pub fn to_req(tool: &str, a: Value) -> Result<LocalReq, String> {
         "handoff_take" => LocalReq::Take { from: arg(&a, "from_email").ok(), my_chat: arg(&a, "my_chat")? },
         "handoff_end" => LocalReq::End { conn: arg(&a, "conn")? },
         "handoff_ping" => LocalReq::Ping { conn: arg(&a, "conn")? },
+        "handoff_mailbox" => LocalReq::FetchMailbox,
+        "handoff_mail_to" => LocalReq::MailTo { pkg: arg(&a, "pkg")?, chat: arg(&a, "chat")? },
+        "handoff_mail_discard" => LocalReq::DiscardMail { pkg: arg(&a, "pkg")? },
+        "handoff_rechat" => LocalReq::Rechat { conn: arg(&a, "conn")?, chat: arg(&a, "chat")? },
         other => return Err(format!("unknown tool: {other}")),
     })
 }
@@ -53,6 +63,14 @@ pub fn render(tool: &str, ev: &LocalEvent) -> String {
     match ev {
         LocalEvent::Ok if tool == "handoff_pair" => "Request sent. The outcome will arrive in this chat as a message from Handoff.".into(),
         LocalEvent::Ok if tool == "handoff_end" => "Ended.".into(),
+        LocalEvent::Ok if tool == "handoff_mail_discard" => "Discarded.".into(),
+        LocalEvent::PeerChat { conn, open: true } => format!("The other side of connection {conn} is online and its chat is open: messages arrive."),
+        LocalEvent::PeerChat { conn, open: false } => format!("Error: the other side of connection {conn} is online, but its chat is closed or paused: messages wait in its mailbox until the chat is back."),
+        LocalEvent::Mailbox { items } if items.is_empty() => "The mailbox is empty.".into(),
+        LocalEvent::Mailbox { items } => items.iter().map(|m| format!("{} · from {} ({}) · {}", m.pkg, m.from, m.from_chat, m.summary)).collect::<Vec<_>>().join("
+"),
+        LocalEvent::Delivered { chat, .. } => format!("Delivered into {chat}."),
+        LocalEvent::DeliveryFailed { reason, .. } => format!("Error: the delivery failed: {reason}"),
         LocalEvent::Reused { conn } => format!("You already talk to that person: the message went through connection {conn}. Pass new=true for another one."),
         LocalEvent::Ok => "Sent.".into(),
         LocalEvent::PeerState { conn, online: true } if tool == "handoff_ping" => format!("The other side of connection {conn} is online."),
@@ -81,12 +99,23 @@ async fn ask_daemon(req: LocalReq) -> anyhow::Result<LocalEvent> {
     r.headers_mut().insert("authorization", format!("Bearer {}", secret.trim()).parse()?);
     let (mut ws, _) = tokio_tungstenite::connect_async(r).await?;
     ws.send(Message::Text(serde_json::to_string(&req)?.into())).await?;
-    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+    let secs = if matches!(req, LocalReq::MailTo { .. }) { 90 } else { 10 };
+    let answer = tokio::time::timeout(Duration::from_secs(secs), async {
         while let Some(Ok(Message::Text(t))) = ws.next().await {
             if let Ok(ev) = serde_json::from_str::<LocalEvent>(&t) && local::answers(&req, &ev) { return Some(ev); }
         }
         None
     }).await;
+    if let (LocalReq::Ping { conn }, Ok(Some(LocalEvent::PeerState { online: true, .. }))) = (&req, &answer) {
+        let chat = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(Ok(Message::Text(t))) = ws.next().await {
+                if let Ok(ev @ LocalEvent::PeerChat { .. }) = serde_json::from_str::<LocalEvent>(&t) { return Some(ev); }
+            }
+            None
+        }).await;
+        let _ = ws.close(None).await;
+        return Ok(chat.ok().flatten().unwrap_or(LocalEvent::Error { code: format!("the other side of connection {conn} is online, but did not confirm its chat within 15 s (older Handoff there, or a slow delivery)") }));
+    }
     let _ = ws.close(None).await;
     match answer { Ok(Some(ev)) => Ok(ev), _ => anyhow::bail!("Handoff did not answer (is handoffd running?)") }
 }
@@ -156,10 +185,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_the_six_tools() {
+    fn tools_list_has_the_ten_tools() {
         let out = rpc_local(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = out["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["handoff_pair", "handoff_say", "handoff_conns", "handoff_take", "handoff_end", "handoff_ping"]);
+        assert_eq!(names, ["handoff_pair", "handoff_say", "handoff_conns", "handoff_take", "handoff_end", "handoff_ping", "handoff_mailbox", "handoff_mail_to", "handoff_mail_discard", "handoff_rechat"]);
     }
 
     #[test]

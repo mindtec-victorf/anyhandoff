@@ -8,6 +8,9 @@
 //!   handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]
 //!   handoff take [--from <email>]                                  "pega o pacote"
 //!   handoff end <conn>                                             end a connection
+//!   handoff ping <conn>                                            is the other side online, and its chat open?
+//!   handoff mailbox [open <pkg> --chat <chat> | discard <pkg>]     list, deliver or drop mailbox items
+//!   handoff rechat <conn> --chat <chat>                            move this side of a connection to another chat
 //!   handoff prompt                                                 instructions to paste in any AI
 mod doctor;
 
@@ -71,6 +74,10 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
         ["take", ..] => Ok(LocalReq::Take { from: flag("--from"), my_chat: String::new() }),
         ["end", conn] => Ok(LocalReq::End { conn: conn.to_string() }),
         ["ping", conn] => Ok(LocalReq::Ping { conn: conn.to_string() }),
+        ["mailbox"] => Ok(LocalReq::FetchMailbox),
+        ["mailbox", "open", pkg, "--chat", chat] => Ok(LocalReq::MailTo { pkg: pkg.to_string(), chat: chat.to_string() }),
+        ["mailbox", "discard", pkg] => Ok(LocalReq::DiscardMail { pkg: pkg.to_string() }),
+        ["rechat", conn, "--chat", chat] => Ok(LocalReq::Rechat { conn: conn.to_string(), chat: chat.to_string() }),
         _ => Err(USAGE.into()),
     }
 }
@@ -91,20 +98,46 @@ pub fn outcome(req: &LocalReq, ev: &LocalEvent) -> Result<String, String> {
     }
 }
 
+/// The next event that answers `req`, within `secs` seconds.
+async fn answer(ws: &mut Ws, req: &LocalReq, secs: u64) -> anyhow::Result<LocalEvent> {
+    tokio::time::timeout(Duration::from_secs(secs), async {
+        loop {
+            let e = next(ws).await?;
+            if answers(req, &e) { return anyhow::Ok(e) }
+        }
+    }).await.map_err(|_| anyhow::anyhow!("o handoffd não respondeu em {secs} s"))?
+}
+
+/// What a ping prints once the other side is online: whether its chat answered the probe as open, closed, or not at all.
+pub fn chat_line(conn: &str, ev: Option<&LocalEvent>) -> Result<String, String> {
+    match ev {
+        Some(LocalEvent::PeerChat { open: true, .. }) => Ok(format!("A outra ponta da conexão {conn} está no ar e o chat dela está aberto: as mensagens chegam.")),
+        Some(LocalEvent::PeerChat { open: false, .. }) => Err(format!("A outra ponta da conexão {conn} está no ar, mas o chat dela está fechado ou pausado: as mensagens vão para a caixa postal dela e são entregues quando o chat voltar.")),
+        _ => Err(format!("A outra ponta da conexão {conn} está no ar, mas não confirmou o chat em 15 s (Handoff antigo do outro lado ou entrega lenta).")),
+    }
+}
+
 /// Sends a chat-side request and prints the daemon's answer.
 async fn run(req: LocalReq) -> anyhow::Result<()> {
     let pair = matches!(req, LocalReq::Pair { .. });
     let mut ws = open().await?;
     send(&mut ws, &req).await?;
-    let ev = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let e = next(&mut ws).await?;
-            if answers(&req, &e) { return anyhow::Ok(e) }
-        }
-    }).await.map_err(|_| anyhow::anyhow!("o handoffd não respondeu em 10 s"))??;
+    let ev = answer(&mut ws, &req, if matches!(req, LocalReq::MailTo { .. }) { 90 } else { 10 }).await?;
+    if let (LocalReq::Ping { conn }, LocalEvent::PeerState { online: true, .. }) = (&req, &ev) {
+        let chat = loop {
+            match answer(&mut ws, &req, 15).await { Ok(e @ LocalEvent::PeerChat { .. }) => break Some(e), Ok(_) => continue, Err(_) => break None }
+        };
+        return match chat_line(conn, chat.as_ref()) { Ok(t) => { println!("{t}"); Ok(()) } Err(t) => anyhow::bail!(t) };
+    }
     match ev {
+        LocalEvent::Mailbox { items } if items.is_empty() => println!("A caixa postal está vazia."),
+        LocalEvent::Mailbox { items } => for m in items { println!("{} · de {} ({}) · {}", m.pkg, m.from, m.from_chat, m.summary) },
+        LocalEvent::Delivered { chat, .. } => println!("Entregue em {chat}."),
+        LocalEvent::DeliveryFailed { reason, .. } => anyhow::bail!("a entrega falhou: {reason}"),
+        e @ LocalEvent::State { .. } if matches!(req, LocalReq::Rechat { .. }) => { println!("Conexão movida."); print_state(&e) }
         LocalEvent::Ok if pair => println!("Pedido enviado. O resultado chega neste chat como mensagem do Handoff."),
         LocalEvent::Reused { conn } => println!("Você já está conectado com essa pessoa: a mensagem foi pela conexão {conn}. Para abrir outra, acrescente --nova."),
+        LocalEvent::Ok if matches!(req, LocalReq::DiscardMail { .. }) => println!("Descartado."),
         LocalEvent::Ok => println!("Enviado."),
         e @ LocalEvent::State { .. } => { println!("Encerrada."); print_state(&e) }
         e @ (LocalEvent::PeerState { .. } | LocalEvent::Error { .. }) => match outcome(&req, &e) { Ok(t) => println!("{t}"), Err(t) => anyhow::bail!(t) },
@@ -321,6 +354,28 @@ mod tests {
         assert!(answers(&LocalReq::End { conn: "k1".into() }, &st));
         assert!(!answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &st));
         assert!(answers(&LocalReq::Say { conn: "k1".into(), text: "oi".into() }, &LocalEvent::PeerState { conn: "k1".into(), online: true }));
+    }
+
+    #[test]
+    fn mailbox_and_rechat_are_chat_commands() {
+        assert_eq!(req(&["mailbox"]), Ok(LocalReq::FetchMailbox));
+        assert_eq!(req(&["mailbox", "open", "p1", "--chat", "Docs FA"]), Ok(LocalReq::MailTo { pkg: "p1".into(), chat: "Docs FA".into() }));
+        assert_eq!(req(&["mailbox", "discard", "p1"]), Ok(LocalReq::DiscardMail { pkg: "p1".into() }));
+        assert_eq!(req(&["rechat", "k1", "--chat", "Docs FA"]), Ok(LocalReq::Rechat { conn: "k1".into(), chat: "Docs FA".into() }));
+        assert!(req(&["mailbox", "open", "p1"]).is_err());
+        let mail_to = req(&["mailbox", "open", "p1", "--chat", "X"]).unwrap();
+        assert!(answers(&mail_to, &LocalEvent::Delivered { pkg: "p1".into(), chat: "X".into() }));
+        assert!(!answers(&mail_to, &LocalEvent::Delivered { pkg: "p2".into(), chat: "X".into() }));
+        assert!(!answers(&mail_to, &LocalEvent::Ok));
+    }
+
+    #[test]
+    fn ping_tells_whether_the_peer_chat_is_open() {
+        let open = LocalEvent::PeerChat { conn: "k1".into(), open: true };
+        assert!(answers(&LocalReq::Ping { conn: "k1".into() }, &open));
+        assert!(chat_line("k1", Some(&open)).unwrap().contains("aberto"));
+        assert!(chat_line("k1", Some(&LocalEvent::PeerChat { conn: "k1".into(), open: false })).unwrap_err().contains("caixa postal"));
+        assert!(chat_line("k1", None).is_err());
     }
 
     #[test]
