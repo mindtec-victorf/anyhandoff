@@ -10,15 +10,18 @@ pub const RELEASES: &str = "https://github.com/mindtec-victorf/anyhandoff/releas
 /// Whether `dir` holds all five `PROGRAMS`, so a relay serves its own build of them.
 pub fn complete(dir: &std::path::Path) -> bool { PROGRAMS.iter().all(|p| dir.join(p).is_file()) }
 
-/// The installer, pointing at the relay it came from, opening with the Handoff orb as the relay draws it (10 rows). Where the
-/// terminal takes escape codes the orb is in colour and gathers from spread particles while turning, in 28 frames
-/// redrawn in place 70 ms apart, as the relay's own screen opens; elsewhere it is still and in one plain colour.
+/// The installer script for `base_url` (the relay it came from), opening with the Handoff orb, 10 rows tall. Where
+/// the terminal takes escape codes the orb is in colour on a fixed top area: it gathers from spread particles while
+/// turning (28 frames, 70 ms apart), then keeps turning above the scrolling steps (one full turn of `spin`, 90
+/// frames, 200 ms apart) until the install ends; elsewhere it is still and in one plain colour.
 pub fn install_script(base_url: &str) -> String {
     let quote = |lines: &[String]| lines.iter().map(|l| format!("'{l}'")).collect::<Vec<_>>().join(", ");
     let frame = |f: u32| { let x = (f as f32 / 28.0).min(1.0); crate::screen::orb_at(10, true, 1.1 + f as f32 * 0.07, 1.0 - (1.0 - x).powi(3)) };
-    let frames: Vec<String> = (1..=28).map(|f| format!("7[11A[3G{}8", frame(f).join("[1B[3G"))).collect();
+    let place = |art: Vec<String>| format!("\x1b7{}\x1b8", art.iter().enumerate().map(|(i, l)| format!("\x1b[{};3H{l}", i + 2)).collect::<String>());
+    let frames: Vec<String> = (1..=28).map(|f| place(frame(f))).collect();
+    let turn: Vec<String> = (0..90).map(|f| place(crate::screen::orb_at(10, true, 3.06 + f as f32 * (std::f32::consts::TAU / 0.35 / 90.0), 1.0))).collect();
     TEMPLATE.replace("{{RELAY}}", base_url.trim_end_matches('/')).replace("{{ORB}}", &quote(&crate::screen::orb(10, false)))
-        .replace("{{ORB_COR}}", &quote(&frame(0))).replace("{{ORB_QUADROS}}", &quote(&frames))
+        .replace("{{ORB_COR}}", &quote(&frame(0))).replace("{{ORB_QUADROS}}", &quote(&frames)).replace("{{ORB_GIRO}}", &quote(&turn))
 }
 
 /// `raw` when it names one of the programs exactly; anything else (paths, other files) is `None`.
@@ -106,7 +109,8 @@ mod tests {
     #[test] fn installer_reads_native_output_as_utf8_and_draws_the_orb() {
         let s = render("http://r:8787");
         assert!(s.contains("[Console]::OutputEncoding = [Text.Encoding]::UTF8") && s.contains("[Console]::OutputEncoding = $saida"));
-        assert!(!s.contains("{{ORB") && s.contains("SupportsVirtualTerminal") && s.contains("[38;2;"));
+        assert!(!s.contains("{{ORB") && s.contains("SupportsVirtualTerminal") && s.contains("\x1b[38;2;"));
+        assert!(!s.contains("{{ORB_GIRO}}") && s.replace("\r\n", "\n").contains("} finally {\n    Parar"), "the turning orb always stops");
     }
     #[test] fn installer_reads_the_probe_exit_code() { let s = render("http://r:8787"); assert!(s.contains("-1073741515")); }
     #[test] fn installer_ends_with_a_result_line() { let s = render("http://r:8787"); assert!(s.contains("RESULTADO PRONTO") && s.contains("RESULTADO PENDENTE") && s.contains("doctor")); }

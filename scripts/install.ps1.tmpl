@@ -35,18 +35,30 @@
     else { Write-Host "RESULTADO PENDENTE" -ForegroundColor DarkGray; $global:LASTEXITCODE = 1 }
     [Console]::OutputEncoding = $saida
   }
-  $cor = $Host.UI.SupportsVirtualTerminal
-  $orbe = if ($cor) { @({{ORB_COR}}) } else { @({{ORB}}) }
+  $vt = $Host.UI.SupportsVirtualTerminal
+  $e = [char]27
+  $anim = @{}
+  function Parar {
+    if ($anim.ps) { $anim.ps.Stop(); $anim.ps.Dispose(); $anim.ps = $null; [Console]::Write("$e" + "7$e[r$e" + "8") }
+  }
+  if ($vt) { [Console]::Write("$e[2J$e[3J$e[H") }
+  $orbe = if ($vt) { @({{ORB_COR}}) } else { @({{ORB}}) }
   $lado = @("", "handoff", $relay, "", "INSTALAÇÃO NO WINDOWS", "os seus chats do Claude Code", "conversando com os dos seus colegas")
   Write-Host ""
   for ($i = 0; $i -lt $orbe.Count; $i++) {
-    if ($cor) { Write-Host ("  " + $orbe[$i] + "   ") -NoNewline } else { Write-Host ("  " + $orbe[$i] + "   ") -ForegroundColor Cyan -NoNewline }
+    if ($vt) { Write-Host ("  " + $orbe[$i] + "   ") -NoNewline } else { Write-Host ("  " + $orbe[$i] + "   ") -ForegroundColor Cyan -NoNewline }
     $t = if ($i -lt $lado.Count) { $lado[$i] } else { "" }
     $c = switch ($i) { 1 { "White" } 2 { "Cyan" } 4 { "DarkGray" } default { "Gray" } }
     Write-Host $t -ForegroundColor $c
   }
   Write-Host ""
-  if ($cor) { foreach ($q in @({{ORB_QUADROS}})) { Write-Host $q -NoNewline; Start-Sleep -Milliseconds 70 } }
+  if ($vt) {
+    foreach ($q in @({{ORB_QUADROS}})) { [Console]::Write($q); Start-Sleep -Milliseconds 70 }
+    [Console]::Write("$e[13r$e[13;1H")
+    $anim.ps = [powershell]::Create()
+    [void]$anim.ps.AddScript({ param($giro) while ($true) { foreach ($q in $giro) { [Console]::Write($q); Start-Sleep -Milliseconds 200 } } }).AddArgument(@({{ORB_GIRO}}))
+    [void]$anim.ps.BeginInvoke()
+  }
   Regua
   try {
     $sac = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
@@ -122,6 +134,9 @@
     if ($estado.pendente -eq 0) { Regua; & $probe prompt | Write-Host }
   } catch {
     Linha ERRO instalador $_.Exception.Message
+  } finally {
+    Parar
   }
+
   Fim
 }
