@@ -399,9 +399,14 @@ fn menu(s: &State) -> El {
                 .child(text("Instruções para a IA").font(type_::BODY).color(Color::WHITE))
                 .on_press_tx({ let p = local::prompt::ai_prompt(email, &crate::cli_path()); move |s: &mut State, tx| { tx.copy(p.clone()); s.act(Action::Copied("Instruções copiadas".into())) } }))
             .child(el().w_full().px(10.0).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.12))))
-            .child(item("menu-out", &crate::icons::OUT, "Sair", red(), Action::MenuSignOut)),
-        None => col().child(item("menu-in", &crate::icons::OUT, "Entrar", Color::WHITE, Action::MenuSignIn)),
+            .child(item("menu-out", &crate::icons::OUT, "Sair da conta", Color::WHITE, Action::MenuSignOut)),
+        None => col().gap(2.0).child(item("menu-in", &crate::icons::OUT, "Entrar", Color::WHITE, Action::MenuSignIn))
+            .child(el().w_full().px(10.0).child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.12)))),
     };
+    let items = items.child(row().key("menu-quit").h(32.0).px(10.0).gap(10.0).radius(8.0).center_y()
+        .child(rune::icon(&crate::icons::POWER, 16.0).color(red()))
+        .child(text("Fechar o Handoff").font(type_::BODY).color(red()))
+        .on_press(|s: &mut State| s.quit()));
     boxed(s, items)
 }
 

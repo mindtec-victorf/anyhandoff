@@ -118,7 +118,7 @@ pub fn chat_label(c: &LocalChat) -> String { format!("{} · {}", c.name, if c.ap
 const WORK_SECS: f64 = 60.0;
 
 /// A tray click this soon after a blur is the same gesture that blurred the box.
-const BLUR_CLICK_SECS: f64 = 0.35;
+const BLUR_CLICK_SECS: f64 = 0.8;
 
 /// How long ago, as the mailbox shows it: "agora", "5 min", "2 h", "ontem", "3 dias".
 pub fn ago(at_ms: u64, now_ms: u64) -> String {
@@ -385,8 +385,8 @@ impl Ui {
             Action::Ignore => if self.busy_with_request() { self.next(now) } else { vec![] },
             Action::TrayClick => {
                 if self.busy_with_request() { return vec![]; }
+                if !matches!(self.screen, Screen::Hidden | Screen::Pill { .. } | Screen::Working { .. }) { self.screen = Screen::Hidden; return vec![]; }
                 if self.email.is_none() { self.login_screen(); return vec![]; }
-                if matches!(self.screen, Screen::Panel { .. }) { self.screen = Screen::Hidden; return vec![]; }
                 self.screen = Screen::Panel { tab: Tab::Conns };
                 vec![LocalReq::Conns]
             }
@@ -850,6 +850,23 @@ mod tests {
         // a click well after a blur opens as usual
         u.act(Action::TrayClick, 5.0);
         assert!(matches!(u.screen, Screen::Panel { .. }));
+    }
+
+    #[test]
+    fn clicking_the_dot_closes_any_open_box_but_never_a_request() {
+        let mut u = Ui::new(Contacts::default());
+        u.connected(true);
+        u.act(Action::TrayClick, 1.0);
+        assert!(matches!(u.screen, Screen::Login { .. }));
+        u.act(Action::TrayClick, 3.0);
+        assert!(matches!(u.screen, Screen::Hidden), "a second click closes the login");
+        let mut u = online();
+        u.act(Action::MenuNewSend, 1.0);
+        u.act(Action::TrayClick, 3.0);
+        assert!(matches!(u.screen, Screen::Hidden), "and a send being written");
+        u.on_event(incoming("p1", Kind::Loose), 4.0);
+        u.act(Action::TrayClick, 5.0);
+        assert!(matches!(u.screen, Screen::Incoming { .. }), "a request stays until answered");
     }
 
     fn with_contacts() -> Ui {

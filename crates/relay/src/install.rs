@@ -10,8 +10,16 @@ pub const RELEASES: &str = "https://github.com/mindtec-victorf/anyhandoff/releas
 /// Whether `dir` holds all five `PROGRAMS`, so a relay serves its own build of them.
 pub fn complete(dir: &std::path::Path) -> bool { PROGRAMS.iter().all(|p| dir.join(p).is_file()) }
 
-/// The installer, pointing at the relay it came from.
-pub fn install_script(base_url: &str) -> String { TEMPLATE.replace("{{RELAY}}", base_url.trim_end_matches('/')) }
+/// The installer, pointing at the relay it came from, opening with the Handoff orb as the relay draws it (10 rows). Where the
+/// terminal takes escape codes the orb is in colour and gathers from spread particles while turning, in 28 frames
+/// redrawn in place 70 ms apart, as the relay's own screen opens; elsewhere it is still and in one plain colour.
+pub fn install_script(base_url: &str) -> String {
+    let quote = |lines: &[String]| lines.iter().map(|l| format!("'{l}'")).collect::<Vec<_>>().join(", ");
+    let frame = |f: u32| { let x = (f as f32 / 28.0).min(1.0); crate::screen::orb_at(10, true, 1.1 + f as f32 * 0.07, 1.0 - (1.0 - x).powi(3)) };
+    let frames: Vec<String> = (1..=28).map(|f| format!("7[11A[3G{}8", frame(f).join("[1B[3G"))).collect();
+    TEMPLATE.replace("{{RELAY}}", base_url.trim_end_matches('/')).replace("{{ORB}}", &quote(&crate::screen::orb(10, false)))
+        .replace("{{ORB_COR}}", &quote(&frame(0))).replace("{{ORB_QUADROS}}", &quote(&frames))
+}
 
 /// `raw` when it names one of the programs exactly; anything else (paths, other files) is `None`.
 pub fn download_name(raw: &str) -> Option<&'static str> { PROGRAMS.iter().copied().find(|p| *p == raw) }
@@ -91,7 +99,15 @@ mod tests {
     fn render(relay: &str) -> String { install_script(relay) }
 
     #[test] fn installer_never_asks() { let s = render("http://r:8787"); for bad in ["Read-Host", "pause", "exit "] { assert!(!s.contains(bad), "{bad}"); } }
-    #[test] fn installer_checks_smart_app_control_both_states() { let s = render("http://r:8787"); assert!(s.contains("VerifiedAndReputablePolicyState") && s.contains("-in 1, 2")); }
+    #[test] fn smart_app_control_stops_the_install_only_when_on() {
+        let s = render("http://r:8787");
+        assert!(s.contains("VerifiedAndReputablePolicyState") && s.contains("$sac -eq 1") && s.contains("$sac -eq 2) { Linha AVISO"));
+    }
+    #[test] fn installer_reads_native_output_as_utf8_and_draws_the_orb() {
+        let s = render("http://r:8787");
+        assert!(s.contains("[Console]::OutputEncoding = [Text.Encoding]::UTF8") && s.contains("[Console]::OutputEncoding = $saida"));
+        assert!(!s.contains("{{ORB") && s.contains("SupportsVirtualTerminal") && s.contains("[38;2;"));
+    }
     #[test] fn installer_reads_the_probe_exit_code() { let s = render("http://r:8787"); assert!(s.contains("-1073741515")); }
     #[test] fn installer_ends_with_a_result_line() { let s = render("http://r:8787"); assert!(s.contains("RESULTADO PRONTO") && s.contains("RESULTADO PENDENTE") && s.contains("doctor")); }
     #[test] fn installer_installs_claude_code_when_missing() { let s = render("http://r:8787"); assert!(s.contains("https://claude.ai/install.ps1") && s.contains("HANDOFF_CLAUDE")); }

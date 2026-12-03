@@ -210,6 +210,18 @@ impl State {
         }).clone()
     }
 
+    /// Closes Handoff on this PC: stops the relay this tray hosts, ends handoffd (open chats lose Handoff until it
+    /// starts again from the Start menu) and exits the tray.
+    pub fn quit(&mut self) {
+        if let Some(mut c) = self.relay.take() { let _ = c.kill(); } else { host::stop_adopted() }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill").args(["/F", "/IM", "handoffd.exe"]).creation_flags(0x0800_0000).status();
+        }
+        std::process::exit(0);
+    }
+
     /// Seconds since the app started, from its own clock.
     pub fn now(&self) -> f64 { self.epoch.elapsed().as_secs_f64() }
 
