@@ -6,7 +6,7 @@ exclude = ["vendor"]
 name = "handoff-tray"
 version = "0.1.0"
 edition = "2024"
-license = "PolyForm-Shield-1.0.0"
+license = "AGPL-3.0-only"
 
 [[bin]]
 name = "handoff-tray"
