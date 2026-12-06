@@ -90,6 +90,7 @@ pub fn fail_text(screen: &Screen) -> Option<(String, String)> {
         FailReason::NotShown => (format!("Não chegou à tela de {n}"), "O app recebeu, mas não exibiu em 10 s".to_string()),
         FailReason::NoAnswer => (format!("{n} não respondeu"), "Ficou 2 min na tela; está na caixa postal dele".to_string()),
         FailReason::Limit => ("Limite de 3 conexões".to_string(), "Encerre uma para parear".to_string()),
+        FailReason::Cancelled => ("Pedido cancelado".to_string(), "O admin do time cancelou este pareamento".to_string()),
     };
     Some((t, l))
 }
@@ -99,7 +100,7 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
         PairState::Paired { .. } => Some(format!("Pareado com {peer}")),
         PairState::Failed { reason, .. } => Some(format!("{peer} {}", match reason {
             FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe (ficou na caixa postal)",
-            FailReason::NotShown => "não recebeu o pedido na tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "atingiu o limite de 3 conexões",
+            FailReason::NotShown => "não recebeu o pedido na tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "atingiu o limite de 3 conexões", FailReason::Cancelled => "teve o pedido cancelado pelo admin",
         })),
         _ => None,
     }

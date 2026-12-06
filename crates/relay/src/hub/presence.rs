@@ -6,21 +6,38 @@ use super::{Hub, Out, Sess, SessionId};
 impl Hub {
     /// A new socket for `email`. An older session of the same email is kicked: one device per email.
     pub fn connect(&mut self, now: u64, sid: SessionId, email: &str) -> Vec<Out> {
+        self.clock = now;
         let mut out = vec![];
         if let Some(old) = self.by_email.get(email).copied() {
             out.push(Out::To(old, ServerMsg::Kicked));
             out.push(Out::Close(old));
             out.extend(self.drop_session(now, old));
         }
-        self.sessions.insert(sid, Sess { email: email.into(), hello: false, last_seen: now });
+        self.sessions.insert(sid, Sess { email: email.into(), hello: false, last_seen: now, ip: None });
         self.by_email.insert(email.into(), sid);
         out
     }
 
-    pub fn disconnect(&mut self, now: u64, sid: SessionId) -> Vec<Out> { self.drop_session(now, sid) }
+    /// Records the address `sid` connected from, for the `entrada` event its Hello leaves; the session forgets it then.
+    pub fn set_ip(&mut self, sid: SessionId, ip: String) { if let Some(s) = self.sessions.get_mut(&sid) { s.ip = Some(ip) } }
+
+    /// Ends the live session of `email`, if any, as when another device takes its place: `Kicked`, then closed.
+    pub fn kick(&mut self, now: u64, email: &str) -> Vec<Out> {
+        self.clock = now;
+        let Some(sid) = self.by_email.get(email).copied() else { return vec![] };
+        let mut out = vec![Out::To(sid, ServerMsg::Kicked), Out::Close(sid)];
+        out.extend(self.drop_session(now, sid));
+        out
+    }
+
+    /// Every email with a session now, said Hello or not.
+    pub fn online(&self) -> Vec<String> { self.by_email.keys().cloned().collect() }
+
+    pub fn disconnect(&mut self, now: u64, sid: SessionId) -> Vec<Out> { self.clock = now; self.drop_session(now, sid) }
 
     /// Sessions silent for longer than `offline_ms` are dropped.
     pub fn tick(&mut self, now: u64) -> Vec<Out> {
+        self.clock = now;
         // deadlines first: a pairing that ran out of time says so before its sessions go stale
         let mut out = self.pairing_tick(now);
         let stale: Vec<SessionId> = self.sessions.iter()
@@ -41,11 +58,12 @@ impl Hub {
     pub(crate) fn hello(&mut self, sid: SessionId, email: &str, pubkey: &str, status: Status) -> Vec<Out> {
         self.store.put_pubkey(email, pubkey);
         self.status.insert(email.into(), status);
-        if let Some(s) = self.sessions.get_mut(&sid) { s.hello = true; }
+        let ip = self.sessions.get_mut(&sid).and_then(|s| { s.hello = true; s.ip.take() });
+        self.emit("entrada", email, None, 0);
+        if let Some(e) = self.events.back_mut() { e.ip = ip }
         vec![Out::To(sid, ServerMsg::Welcome { email: email.into(), conns: self.store.conns_of(email) })]
     }
 
-    /// Forgets a session; later tasks hook pending work here.
     /// Colleagues of `email` online now: same corporate domain, not hidden, not `email`, by
     /// address, at most 20. A public-provider address has no colleagues.
     pub(crate) fn directory(&self, now: u64, email: &str) -> Vec<proto::msg::Person> {
@@ -66,6 +84,7 @@ impl Hub {
             self.by_email.remove(&s.email);
             self.status.remove(&s.email);
             self.hidden.remove(&s.email);
+            if s.hello { self.emit("saida", &s.email, None, 0); }
         }
         self.fail_pendings_of(now, &s.email)
     }

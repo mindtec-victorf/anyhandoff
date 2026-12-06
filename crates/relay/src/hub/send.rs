@@ -36,11 +36,17 @@ impl Hub {
         }
         match p.kind {
             Kind::Pairing => self.start_pairing(now, sid, p),
-            Kind::Loose => match self.live_target(now, &p.to) {
-                Some(to_sid) => vec![Out::To(to_sid, p.incoming(false)), Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: false })],
-                None if !self.mailbox_has_room(&p) => vec![err(sid, "mailbox_full")],
-                None => { self.store.push_mail(&p.to, p.mail(now)); vec![Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: true })] }
-            },
+            Kind::Loose => {
+                let bytes = p.summary.0.len() + p.body.0.len();
+                let (from, to) = (p.from.clone(), p.to.clone());
+                let out = match self.live_target(now, &p.to) {
+                    Some(to_sid) => vec![Out::To(to_sid, p.incoming(false)), Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: false })],
+                    None if !self.mailbox_has_room(&p) => return vec![err(sid, "mailbox_full")],
+                    None => { self.store.push_mail(&p.to, p.mail(now)); vec![Out::To(sid, ServerMsg::Sent { pkg: p.pkg, to_mailbox: true })] }
+                };
+                self.emit("pacote", &from, Some(&to), bytes);
+                out
+            }
         }
     }
 

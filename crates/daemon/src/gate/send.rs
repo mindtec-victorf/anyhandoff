@@ -15,6 +15,7 @@ fn reason_pt(r: FailReason) -> &'static str {
         FailReason::NotShown => "o pedido não chegou à tela dele",
         FailReason::NoAnswer => "não respondeu em 2 min",
         FailReason::Limit => "limite de 3 conexões atingido",
+        FailReason::Cancelled => "o admin cancelou o pedido",
     }
 }
 

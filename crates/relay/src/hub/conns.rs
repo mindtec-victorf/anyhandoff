@@ -19,8 +19,11 @@ impl Hub {
 
     /// Passes `text` to the other member of `conn` when online and always answers the sender with
     /// `Pong { online }`, so it knows whether the text went. Errors: `not_member`.
-    pub(crate) fn peer(&self, sid: SessionId, email: &str, conn: &str, text: Sealed) -> Vec<Out> {
-        let to = match self.other_session(sid, email, conn) { Ok(to) => to, Err(e) => return vec![e] };
+    pub(crate) fn peer(&mut self, sid: SessionId, email: &str, conn: &str, text: Sealed) -> Vec<Out> {
+        let Some(c) = self.conn_of_member(email, conn) else { return vec![err(sid, "not_member")] };
+        let other = if c.a == email { c.b } else { c.a };
+        let to = self.session_of(&other);
+        if to.is_some() { self.emit("mensagem", email, Some(&other), text.0.len()); }
         let mut out: Vec<Out> = to.map(|to| Out::To(to, ServerMsg::Peer { conn: conn.into(), from: email.into(), text })).into_iter().collect();
         out.push(Out::To(sid, ServerMsg::Pong { conn: conn.into(), online: to.is_some() }));
         out
@@ -48,9 +51,10 @@ impl Hub {
         self.fetch_mailbox(sid, email)
     }
 
-    pub(crate) fn end(&self, sid: SessionId, email: &str, conn: &str) -> Vec<Out> {
+    pub(crate) fn end(&mut self, sid: SessionId, email: &str, conn: &str) -> Vec<Out> {
         let Some(c) = self.conn_of_member(email, conn) else { return vec![err(sid, "not_member")] };
         self.store.drop_conn(&c.id);
+        self.emit("encerrada", email, Some(if c.a == email { &c.b } else { &c.a }), 0);
         [&c.a, &c.b].into_iter().filter_map(|e| self.session_of(e)).map(|to| Out::To(to, ServerMsg::Ended { conn: c.id.clone() })).collect()
     }
 }

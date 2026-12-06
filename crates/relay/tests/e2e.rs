@@ -217,6 +217,28 @@ async fn http_send(base: &str, method: &str, path: &str, extra: &str, body: &str
 }
 
 #[tokio::test]
+async fn the_cloud_acts_as_admin_with_its_token() {
+    let store = Arc::new(MemStore::default());
+    let auth = Auth::new(store.clone(), Arc::new(Capture::default())).with_allow(&["@base.com".into()]);
+    let state = AppState::new(Hub::new(T, store), auth, Arc::new(|| 1_000u64)).with_events("http://127.0.0.1:9/api/eventos".into(), Some("segredo".into()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(serve(listener, state));
+    let cloud = format!("Origin: {base}
+Authorization: Bearer segredo
+");
+
+    assert_eq!(http_send(&base, "GET", "/admin/api/lista", "Authorization: Bearer errado
+", "").await.0, 401);
+    let (status, _, list) = http_send(&base, "GET", "/admin/api/lista", &cloud, "").await;
+    assert_eq!((status, serde_json::from_str::<serde_json::Value>(&list).unwrap()["eu"].clone()), (200, serde_json::json!("cloud")));
+    assert_eq!(http_send(&base, "POST", "/admin/api/lista", &cloud, r#"{"entrada":"amigo@x.com"}"#).await.0, 200);
+    assert_eq!(http_send(&base, "POST", "/admin/api/encerrar", &cloud, r#"{"email":"a@base.com","par":"b@base.com"}"#).await.0, 404);
+    assert_eq!(http_send(&base, "POST", "/admin/api/encerrar", "Authorization: Bearer segredo
+", r#"{"email":"a@base.com","par":"b@base.com"}"#).await.0, 403);
+}
+
+#[tokio::test]
 async fn an_admin_signs_in_by_code_and_lets_a_friend_in() {
     let store = Arc::new(MemStore::default());
     let mail = Arc::new(Capture::default());

@@ -21,7 +21,7 @@ pub enum Stage { Delivered, OnScreen }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum FailReason { Offline, Busy, Dnd, NotShown, NoAnswer, Limit }
+pub enum FailReason { Offline, Busy, Dnd, NotShown, NoAnswer, Limit, Cancelled }
 
 /// Two chats linked after an accepted pairing: `a` asked, `b` accepted.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
