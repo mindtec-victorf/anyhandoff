@@ -41,6 +41,7 @@ pub fn pairing_line(s: &PairState) -> String {
             let r = match reason {
                 FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe",
                 FailReason::NotShown => "o pedido não chegou à tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "limite de 3 conexões",
+                FailReason::Cancelled => "o admin cancelou o pedido",
             };
             if *in_mailbox { format!("{r} (ficou na caixa postal)") } else { r.into() }
         }

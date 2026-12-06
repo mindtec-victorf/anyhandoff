@@ -154,7 +154,7 @@ impl Auth {
 
     /// Whether the normalized `email` is admitted: always when it is an admin; otherwise every address when there is
     /// no `with_allow` list, else the addresses matching an entry of that list or of the store's `extra_allow`.
-    fn allowed(&self, email: &str) -> bool {
+    pub fn allowed(&self, email: &str) -> bool {
         let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
         let admits = |e: &String| e.strip_prefix('@').map_or(e == email, |d| d == domain);
         self.is_admin(email) || self.allow.as_ref().is_none_or(|l| l.iter().any(admits) || self.store.extra_allow().iter().any(admits))

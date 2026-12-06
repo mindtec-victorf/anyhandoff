@@ -13,10 +13,25 @@ impl Hub {
             out.push(Out::Close(old));
             out.extend(self.drop_session(now, old));
         }
-        self.sessions.insert(sid, Sess { email: email.into(), hello: false, last_seen: now });
+        self.sessions.insert(sid, Sess { email: email.into(), hello: false, last_seen: now, ip: None });
         self.by_email.insert(email.into(), sid);
         out
     }
+
+    /// Records the address `sid` connected from, for the `entrada` event its Hello leaves; the session forgets it then.
+    pub fn set_ip(&mut self, sid: SessionId, ip: String) { if let Some(s) = self.sessions.get_mut(&sid) { s.ip = Some(ip) } }
+
+    /// Ends the live session of `email`, if any, as when another device takes its place: `Kicked`, then closed.
+    pub fn kick(&mut self, now: u64, email: &str) -> Vec<Out> {
+        self.clock = now;
+        let Some(sid) = self.by_email.get(email).copied() else { return vec![] };
+        let mut out = vec![Out::To(sid, ServerMsg::Kicked), Out::Close(sid)];
+        out.extend(self.drop_session(now, sid));
+        out
+    }
+
+    /// Every email with a session now, said Hello or not.
+    pub fn online(&self) -> Vec<String> { self.by_email.keys().cloned().collect() }
 
     pub fn disconnect(&mut self, now: u64, sid: SessionId) -> Vec<Out> { self.clock = now; self.drop_session(now, sid) }
 
@@ -43,8 +58,9 @@ impl Hub {
     pub(crate) fn hello(&mut self, sid: SessionId, email: &str, pubkey: &str, status: Status) -> Vec<Out> {
         self.store.put_pubkey(email, pubkey);
         self.status.insert(email.into(), status);
-        if let Some(s) = self.sessions.get_mut(&sid) { s.hello = true; }
+        let ip = self.sessions.get_mut(&sid).and_then(|s| { s.hello = true; s.ip.take() });
         self.emit("entrada", email, None, 0);
+        if let Some(e) = self.events.back_mut() { e.ip = ip }
         vec![Out::To(sid, ServerMsg::Welcome { email: email.into(), conns: self.store.conns_of(email) })]
     }
 

@@ -18,7 +18,7 @@ pub struct SessionId(pub u64);
 #[derive(Debug, PartialEq)]
 pub enum Out { To(SessionId, ServerMsg), Close(SessionId) }
 
-pub(crate) struct Sess { pub email: String, pub hello: bool, pub last_seen: u64 }
+pub(crate) struct Sess { pub email: String, pub hello: bool, pub last_seen: u64, pub ip: Option<String> }
 
 pub struct Hub {
     pub(crate) t: Timings,

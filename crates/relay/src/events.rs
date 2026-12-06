@@ -8,6 +8,8 @@ pub struct Event {
     pub par: Option<String>,
     pub bytes: u64,
     pub em: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
 }
 
 pub const MAX_WAITING: usize = 10_000;
@@ -19,7 +21,7 @@ pub fn event(tipo: &'static str, email: &str, par: Option<&str>, bytes: usize, n
     let em = chrono::DateTime::from_timestamp_millis(now_ms as i64)
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_default();
-    Event { tipo, email: email.into(), par: par.map(str::to_string), bytes: bytes as u64, em }
+    Event { tipo, email: email.into(), par: par.map(str::to_string), bytes: bytes as u64, em, ip: None }
 }
 
 /// Sends `events` to the Cloud as one `POST` of `{"eventos": [...]}` to `url`, an `http://host[:port]/path` address on
@@ -57,7 +59,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::{Event, MAX_WAITING, event, post};
-    use crate::hub::SessionId;
+    use crate::hub::{Out, SessionId};
     use crate::hub::testkit::{hub, join};
 
     fn kinds(events: &[Event]) -> Vec<(&str, &str, Option<&str>, u64)> {
@@ -120,6 +122,50 @@ mod tests {
         for i in 0..MAX_WAITING + 5 { h.emit("entrada", &format!("{i}@m.com"), None, 0); }
         let all = h.drain_events();
         assert_eq!((all.len(), all[0].email.as_str()), (MAX_WAITING, "5@m.com"));
+    }
+
+    #[test]
+    fn the_entrada_carries_the_address_once() {
+        let mut h = hub();
+        h.connect(0, SessionId(1), "v@m.com");
+        h.set_ip(SessionId(1), "200.1.2.3".into());
+        h.handle(0, SessionId(1), ClientMsg::Hello { pubkey: proto::seal::KeyPair::generate().public_b64(), status: proto::msg::Status::Available });
+        h.disconnect(1, SessionId(1));
+        let ips: Vec<Option<String>> = h.drain_events().into_iter().map(|e| e.ip).collect();
+        assert_eq!(ips, vec![Some("200.1.2.3".to_string()), None]);
+    }
+
+    #[test]
+    fn the_admin_ends_a_pair_and_cancels_a_request() {
+        use proto::msg::{FailReason, PairState, ServerMsg};
+        let mut h = hub();
+        join(&mut h, 1, "v@m.com", 0);
+        join(&mut h, 2, "c@m.com", 0);
+        join(&mut h, 3, "x@m.com", 0);
+        let ask = |to: &str, pkg: &str| ClientMsg::Send { pkg: pkg.into(), to: to.into(), kind: Kind::Pairing, from_chat: "Docs".into(), summary: Sealed("s".into()), body: Sealed("b".into()) };
+        h.handle(1, SessionId(1), ask("c@m.com", "p1"));
+        h.handle(2, SessionId(2), ClientMsg::Accept { pkg: "p1".into(), chat: "Telas".into() });
+        h.handle(3, SessionId(3), ask("v@m.com", "p2"));
+        h.drain_events();
+        let conn = h.store.conns_of("v@m.com")[0].id.clone();
+        let out = h.end_pair(4, "c@m.com", "v@m.com").unwrap();
+        assert_eq!(out, vec![Out::To(SessionId(1), ServerMsg::Ended { conn: conn.clone() }), Out::To(SessionId(2), ServerMsg::Ended { conn })]);
+        assert!(h.store.conns_of("v@m.com").is_empty());
+        let cancelled = ServerMsg::Pairing { pkg: "p2".into(), state: PairState::Failed { reason: FailReason::Cancelled, in_mailbox: false } };
+        assert_eq!(h.end_pair(5, "v@m.com", "x@m.com").unwrap(), vec![Out::To(SessionId(3), cancelled.clone()), Out::To(SessionId(1), cancelled)]);
+        assert!(h.store.mailbox("v@m.com").is_empty());
+        assert_eq!(h.end_pair(6, "v@m.com", "x@m.com"), None);
+        assert_eq!(kinds(&h.drain_events()), vec![("encerrada", "v@m.com", Some("c@m.com"), 0), ("encerrada", "x@m.com", Some("v@m.com"), 0)]);
+    }
+
+    #[test]
+    fn a_kicked_member_leaves() {
+        use proto::msg::ServerMsg;
+        let mut h = hub();
+        join(&mut h, 1, "v@m.com", 0);
+        assert_eq!(h.kick(1, "v@m.com"), vec![Out::To(SessionId(1), ServerMsg::Kicked), Out::Close(SessionId(1))]);
+        assert!(h.online().is_empty() && h.kick(2, "v@m.com").is_empty());
+        assert_eq!(kinds(&h.drain_events()).last(), Some(&("saida", "v@m.com", None, 0)));
     }
 
     async fn cloud(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {

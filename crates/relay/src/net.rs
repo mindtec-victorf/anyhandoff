@@ -159,9 +159,13 @@ fn same_origin(headers: &HeaderMap) -> bool {
 
 fn digest(token: &str) -> String { use sha2::Digest; base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, sha2::Sha256::digest(token.as_bytes())) }
 
-/// The admin e-mail of the request's session cookie, while the session is under 12 hours old and the address is
-/// still an admin; expired sessions are forgotten on the way.
+/// Who is acting as admin: `cloud` when `Authorization: Bearer` carries the token set by `with_events`, else the
+/// admin e-mail of the request's session cookie, while the session is under 12 hours old and the address is still an
+/// admin; expired sessions are forgotten on the way.
 fn admin_of(s: &AppState, headers: &HeaderMap) -> Option<String> {
+    let bearer = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    let cloud = s.events.as_ref().and_then(|(_, t)| t.as_deref()).filter(|t| !t.is_empty());
+    if let (Some(b), Some(t)) = (bearer, cloud) { return (digest(b) == digest(t)).then(|| "cloud".to_string()) }
     let token = headers.get_all(axum::http::header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'))
         .find_map(|c| c.trim().strip_prefix(ADMIN_COOKIE).and_then(|r| r.strip_prefix('=')))?;
     let now = (s.clock)();
@@ -223,7 +227,27 @@ async fn admin_edit(State(s): State<AppState>, method: axum::http::Method, heade
     let Some(me) = admin_of(&s, &headers) else { return fail(StatusCode::UNAUTHORIZED, "no_session") };
     if method == axum::http::Method::DELETE { s.auth.remove_allow(&r.entrada); }
     else if let Err(e) = s.auth.add_allow(&r.entrada) { return auth_error(e) }
+    let now = (s.clock)();
+    let outs = {
+        let mut hub = s.hub.lock().unwrap();
+        let gone: Vec<String> = hub.online().into_iter().filter(|e| !s.auth.allowed(e)).collect();
+        gone.iter().flat_map(|e| hub.kick(now, e)).collect::<Vec<_>>()
+    };
+    s.deliver(outs);
     admin_list(&s, &me)
+}
+
+#[derive(Deserialize)]
+struct PairReq { email: String, par: String }
+
+/// `POST /admin/api/encerrar {email, par}`: ends the connections between the two addresses and cancels the pairing
+/// requests between them (`Hub::end_pair`), answering 204; `no_such_pair` (404) when nothing links them. Needs an
+/// admin on the relay's own page.
+async fn admin_end(State(s): State<AppState>, headers: HeaderMap, Json(r): Json<PairReq>) -> Response {
+    if !same_origin(&headers) { return fail(StatusCode::FORBIDDEN, "origin") }
+    if admin_of(&s, &headers).is_none() { return fail(StatusCode::UNAUTHORIZED, "no_session") }
+    let ended = s.hub.lock().unwrap().end_pair((s.clock)(), &r.email.to_lowercase(), &r.par.to_lowercase());
+    match ended { Some(outs) => { s.deliver(outs); StatusCode::NO_CONTENT.into_response() } None => fail(StatusCode::NOT_FOUND, "no_such_pair") }
 }
 
 /// One of the programs: read from `dist` when it holds all five, else a temporary redirect to the same name under
@@ -277,6 +301,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin", get(|| async { page(ADMIN_PAGE.to_string()) }))
         .route("/admin/api/lista", get(admin_get).post(admin_edit).delete(admin_edit))
         .route("/admin/api/sair", post(admin_logout))
+        .route("/admin/api/encerrar", post(admin_end))
         .with_state(state)
 }
 
@@ -376,19 +401,26 @@ fn event_of(s: &AppState, email: &str, msg: &ClientMsg) -> Option<Event> {
 }
 
 /// The token travels in `Authorization: Bearer`, never in the URL, so proxies don't log it.
-async fn ws(State(s): State<AppState>, headers: HeaderMap, up: WebSocketUpgrade) -> Response {
+/// The address the socket came from (`client_ip`) goes to the hub for the session's `entrada` event.
+async fn ws(State(s): State<AppState>, peer: Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>, headers: HeaderMap, up: WebSocketUpgrade) -> Response {
     let token = headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     let Some(email) = token.and_then(|t| s.auth.email_for(t)) else { return fail(StatusCode::UNAUTHORIZED, "bad_token") };
     // room for a package just over the limit to reach the Hub and get `too_large` instead of a dropped socket
     let limit = 2 * MAX_SEALED_BYTES;
-    up.max_message_size(limit).max_frame_size(limit).on_upgrade(move |sock| session(s, email, sock))
+    let ip = client_ip(&headers, peer.map(|c| c.0.0.ip()), s.public.is_some()).map(|ip| ip.to_string());
+    up.max_message_size(limit).max_frame_size(limit).on_upgrade(move |sock| session(s, email, ip, sock))
 }
 
-async fn session(s: AppState, email: String, sock: WebSocket) {
+async fn session(s: AppState, email: String, ip: Option<String>, sock: WebSocket) {
     let sid = SessionId(s.next.fetch_add(1, Ordering::Relaxed));
     let (tx, mut rx) = mpsc::unbounded_channel();
     s.socks.lock().unwrap().insert(sid, tx);
-    let outs = s.hub.lock().unwrap().connect((s.clock)(), sid, &email);
+    let outs = {
+        let mut hub = s.hub.lock().unwrap();
+        let outs = hub.connect((s.clock)(), sid, &email);
+        if let Some(ip) = ip { hub.set_ip(sid, ip) }
+        outs
+    };
     s.deliver(outs);
     log(Event::Online(email.clone()));
 

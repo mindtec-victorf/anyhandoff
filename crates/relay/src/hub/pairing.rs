@@ -110,6 +110,35 @@ impl Hub {
         out
     }
 
+    /// Ends what links `a` and `b`, as the relay's admin does: each connection between them ends for both (`Ended`),
+    /// and each pairing request between them, waiting on screen or opened from the mailbox, is cancelled for both
+    /// (`Failed { reason: Cancelled }`) and kept out of the mailbox. Each one leaves an `encerrada` event. `None` when
+    /// nothing links them.
+    pub fn end_pair(&mut self, now: u64, a: &str, b: &str) -> Option<Vec<Out>> {
+        self.clock = now;
+        let between = |x: &str, y: &str| (x == a && y == b) || (x == b && y == a);
+        let mut out = vec![];
+        let mut found = false;
+        for c in self.store.conns_of(a).into_iter().filter(|c| between(&c.a, &c.b)) {
+            found = true;
+            self.store.drop_conn(&c.id);
+            self.emit("encerrada", &c.a, Some(&c.b), 0);
+            out.extend(self.to_all(&[&c.a, &c.b], ServerMsg::Ended { conn: c.id.clone() }));
+        }
+        let waiting: Vec<String> = self.pending.iter().filter(|(_, pd)| between(&pd.p.from, &pd.p.to)).map(|(k, _)| k.clone()).collect();
+        let opened: Vec<String> = self.opened.iter().filter(|(_, (f, _, t))| between(f, t)).map(|(k, _)| k.clone()).collect();
+        for pkg in waiting.iter().chain(&opened) {
+            found = true;
+            let (from, to) = match self.pending.remove(pkg) {
+                Some(pd) => (pd.p.from, pd.p.to),
+                None => { let (f, _, t) = self.opened.remove(pkg).unwrap(); (f, t) }
+            };
+            self.emit("encerrada", &from, Some(&to), 0);
+            out.extend(self.to_all(&[&from, &to], pairing(pkg, PairState::Failed { reason: FailReason::Cancelled, in_mailbox: false })));
+        }
+        found.then_some(out)
+    }
+
     /// `email` went away: every pairing it was part of fails as Offline for the other side.
     pub(crate) fn fail_pendings_of(&mut self, now: u64, email: &str) -> Vec<Out> {
         let gone: Vec<String> = self.pending.iter().filter(|(_, pd)| pd.p.from == email || pd.p.to == email).map(|(k, _)| k.clone()).collect();
