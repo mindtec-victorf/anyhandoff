@@ -19,6 +19,7 @@ impl Hub {
     }
 
     fn fail(&mut self, now: u64, p: Package, reason: FailReason, tell_target: bool) -> Vec<Out> {
+        self.emit("encerrada", &p.from, Some(&p.to), 0);
         let in_mailbox = reason != FailReason::Limit && self.mailbox_has_room(&p);
         let msg = pairing(&p.pkg, PairState::Failed { reason, in_mailbox });
         let out = if tell_target { self.to_all(&[&p.from, &p.to], msg) } else { self.to_all(&[&p.from], msg) };
@@ -28,11 +29,13 @@ impl Hub {
     }
 
     pub(crate) fn start_pairing(&mut self, now: u64, sid: SessionId, p: Package) -> Vec<Out> {
+        self.emit("pedido", &p.from, Some(&p.to), 0);
         if self.store.conns_of(&p.from).len() >= MAX_CONNS { return self.fail(now, p, FailReason::Limit, false); }
         if !self.is_online(&p.to, now) { return self.fail(now, p, FailReason::Offline, false); }
         if self.status_of(&p.to) == Some(Status::Dnd) {
             if !self.mailbox_has_room(&p) { return vec![err(sid, "mailbox_full")]; }
             self.store.push_mail(&p.to, p.mail(now));
+            self.emit("encerrada", &p.from, Some(&p.to), 0);
             return vec![Out::To(sid, pairing(&p.pkg, PairState::Failed { reason: FailReason::Dnd, in_mailbox: true }))];
         }
         let Some(to_sid) = self.session_of(&p.to) else { return self.fail(now, p, FailReason::Offline, false) };
@@ -82,6 +85,7 @@ impl Hub {
     fn link(&mut self, pkg: &str, a: &str, a_chat: &str, b: &str, b_chat: String) -> Vec<Out> {
         let conn = Conn { id: uuid::Uuid::new_v4().to_string(), a: a.into(), a_chat: a_chat.into(), b: b.into(), b_chat };
         self.store.put_conn(&conn);
+        self.emit("aceite", b, Some(a), 0);
         self.to_all(&[a, b], pairing(pkg, PairState::Paired { conn }))
     }
 
@@ -113,6 +117,7 @@ impl Hub {
         for pkg in gone {
             let pd = self.pending.remove(&pkg).unwrap();
             let other = if pd.p.from == email { pd.p.to.clone() } else { pd.p.from.clone() };
+            self.emit("encerrada", &pd.p.from, Some(&pd.p.to), 0);
             out.extend(self.to_all(&[&other], pairing(&pkg, PairState::Failed { reason: FailReason::Offline, in_mailbox: false })));
             self.failed.insert(pkg, (pd.p, now));
         }

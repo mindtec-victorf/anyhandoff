@@ -41,6 +41,7 @@ pub struct AppState {
     releases: String,
     /// Admin page sessions: SHA-256 of the cookie's token -> (admin e-mail, expiry in ms). Lost on restart.
     admin: Arc<Mutex<HashMap<String, (String, u64)>>>,
+    events: Option<(String, Option<String>)>,
 }
 
 const ADMIN_COOKIE: &str = "handoff_admin";
@@ -76,7 +77,7 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<std::net::IpAddr>, behind_pro
 
 impl AppState {
     pub fn new(hub: Hub, auth: Auth, clock: Arc<dyn Fn() -> u64 + Send + Sync>) -> AppState {
-        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default(), login: proto::msg::LoginBy::Host, restricted: false, releases: crate::install::RELEASES.into(), admin: Arc::default() }
+        AppState { hub: Arc::new(Mutex::new(hub)), auth: Arc::new(auth), clock, socks: Arc::default(), next: Arc::new(AtomicU64::new(1)), dist: None, public: None, limit: Arc::default(), login: proto::msg::LoginBy::Host, restricted: false, releases: crate::install::RELEASES.into(), admin: Arc::default(), events: None }
     }
 
     pub fn with_dist(mut self, dir: std::path::PathBuf) -> AppState { self.dist = Some(dir); self }
@@ -91,6 +92,10 @@ impl AppState {
     fn admins(&self) -> Vec<String> { self.auth.admins() }
 
     pub fn with_releases(mut self, url: String) -> AppState { self.releases = url.trim_end_matches('/').into(); self }
+
+    /// Sends the hub's events to the Cloud at `url` every 5 seconds, with `token` as Bearer (`HANDOFF_CLOUD_EVENTS`,
+    /// `HANDOFF_CLOUD_TOKEN`). Without it the hub keeps only the latest `events::MAX_WAITING` events and sends none.
+    pub fn with_events(mut self, url: String, token: Option<String>) -> AppState { self.events = Some((url, token)); self }
 
     /// Whether `/download/` serves the five programs from `dist` instead of sending to `releases`.
     fn own_build(&self) -> bool { self.dist.as_deref().is_some_and(crate::install::complete) }
@@ -275,8 +280,25 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Serves until the listener closes, with the hub's clock ticking every 500 ms.
+/// Serves until the listener closes, with the hub's clock ticking every 500 ms and, when `with_events` set a
+/// target, the queued events going to the Cloud every 5 seconds. A batch the Cloud does not take goes back to the
+/// queue for the next round and the failure is written to stderr.
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow::Result<()> {
+    if let Some((url, token)) = state.events.clone() {
+        let hub = state.hub.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                every.tick().await;
+                let batch = hub.lock().unwrap().drain_events();
+                if batch.is_empty() { continue }
+                if let Err(e) = crate::events::post(&url, token.as_deref(), &batch).await {
+                    eprintln!("eventos para o Cloud: {e:#}");
+                    hub.lock().unwrap().requeue_events(batch);
+                }
+            }
+        });
+    }
     let ticker = state.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_millis(500));

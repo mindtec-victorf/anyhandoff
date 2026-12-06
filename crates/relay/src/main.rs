@@ -1,6 +1,7 @@
 //! `relay`: HANDOFF_BIND (127.0.0.1:8787), HANDOFF_DB (./relay.redb), HANDOFF_SMTP_URL (unset = codes printed to stderr),
 //! HANDOFF_CODES_FILE (codes also appended there), HANDOFF_DIST (folder `/download/` serves the programs from),
-//! HANDOFF_ADMINS (e-mails, comma-separated, that sign in to `/admin` to change who may log in).
+//! HANDOFF_ADMINS (e-mails, comma-separated, that sign in to `/admin` to change who may log in),
+//! HANDOFF_CLOUD_EVENTS (Cloud address the usage events go to; unset = none sent), HANDOFF_CLOUD_TOKEN (its Bearer).
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(dir) = dist.clone() { state = state.with_dist(dir) }
     if let Ok(url) = std::env::var("HANDOFF_RELEASES") { state = state.with_releases(url) }
     if let Some(url) = public.clone() { state = state.with_public(url) }
+    if let Ok(url) = std::env::var("HANDOFF_CLOUD_EVENTS") { state = state.with_events(url, std::env::var("HANDOFF_CLOUD_TOKEN").ok()) }
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     // the same address on UDP answers trays looking for a relay on the network
     if public.is_none() {

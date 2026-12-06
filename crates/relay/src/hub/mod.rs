@@ -33,16 +33,19 @@ pub struct Hub {
     pub(crate) pending: HashMap<String, pairing::Pending>,
     /// Pairings that failed in the last minute, kept so the sender can still leave them in the mailbox.
     pub(crate) failed: HashMap<String, (send::Package, u64)>,
+    pub(crate) clock: u64,
+    pub(crate) events: std::collections::VecDeque<crate::events::Event>,
 }
 
 pub(crate) fn err(sid: SessionId, code: &str) -> Out { Out::To(sid, ServerMsg::Error { code: code.into() }) }
 
 impl Hub {
     pub fn new(t: Timings, store: Arc<dyn Store>) -> Hub {
-        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new(), hidden: Default::default(), opened: HashMap::new(), pending: HashMap::new(), failed: HashMap::new() }
+        Hub { t, store, sessions: HashMap::new(), by_email: HashMap::new(), status: HashMap::new(), hidden: Default::default(), opened: HashMap::new(), pending: HashMap::new(), failed: HashMap::new(), clock: 0, events: Default::default() }
     }
 
     pub fn handle(&mut self, now: u64, sid: SessionId, msg: ClientMsg) -> Vec<Out> {
+        self.clock = now;
         let Some(sess) = self.sessions.get_mut(&sid) else { return vec![] };
         sess.last_seen = now;
         if !sess.hello && !matches!(msg, ClientMsg::Hello { .. }) { return vec![err(sid, "hello_first")]; }
@@ -69,6 +72,23 @@ impl Hub {
             ClientMsg::End { conn } => self.end(sid, &email, &conn),
             ClientMsg::Ping { conn } => self.ping(sid, &email, &conn),
         }
+    }
+
+    /// Queues one event for the Cloud, stamped with the time of the call being handled. When the queue already holds
+    /// `events::MAX_WAITING` events, the oldest one is dropped.
+    pub(crate) fn emit(&mut self, tipo: &'static str, email: &str, par: Option<&str>, bytes: usize) {
+        if self.events.len() >= crate::events::MAX_WAITING { self.events.pop_front(); }
+        self.events.push_back(crate::events::event(tipo, email, par, bytes, self.clock));
+    }
+
+    /// Takes every queued event, oldest first, leaving the queue empty.
+    pub fn drain_events(&mut self) -> Vec<crate::events::Event> { self.events.drain(..).collect() }
+
+    /// Puts back a batch the Cloud did not take, ahead of the events queued since, keeping at most
+    /// `events::MAX_WAITING` by dropping the oldest.
+    pub fn requeue_events(&mut self, batch: Vec<crate::events::Event>) {
+        for e in batch.into_iter().rev() { self.events.push_front(e); }
+        while self.events.len() > crate::events::MAX_WAITING { self.events.pop_front(); }
     }
 
     /// The live session of an email that said Hello, if any.
