@@ -67,12 +67,12 @@ impl SmtpMailer {
 }
 impl Mailer for SmtpMailer {
     /// Sends `code` to `email` as `code_email` writes it: the subject, a plain-text body, and as its alternative the
-    /// HTML body with the Handoff orb (`ORB_PNG`) attached inline as `cid:orb`.
+    /// HTML body with the turning Handoff orb (`ORB_GIF`) attached inline as `cid:orb`.
     fn send_code(&self, email: &str, code: &str) -> anyhow::Result<()> {
         use lettre::Transport;
         use lettre::message::{Attachment, MultiPart, SinglePart};
         let (subject, text, html) = code_email(code);
-        let orb = Attachment::new_inline("orb".into()).body(ORB_PNG.to_vec(), "image/png".parse()?);
+        let orb = Attachment::new_inline("orb".into()).body(ORB_GIF.to_vec(), "image/gif".parse()?);
         let body = MultiPart::alternative().singlepart(SinglePart::plain(text))
             .multipart(MultiPart::related().singlepart(SinglePart::html(html)).singlepart(orb));
         let msg = lettre::Message::builder().from(self.from.clone()).to(email.parse()?).subject(subject).multipart(body)?;
@@ -82,33 +82,34 @@ impl Mailer for SmtpMailer {
 }
 
 pub const ORB_PNG: &[u8] = include_bytes!("../assets/orb-email.png");
+pub const ORB_GIF: &[u8] = include_bytes!("../assets/orb-email.gif");
 
 /// The login e-mail for `code`, in Portuguese: the subject (with the code, so it shows in the inbox list), a
-/// plain-text body, and an HTML body with the Handoff mark (the particle orb, `cid:orb`), the six digits large and spaced, how long they last,
+/// plain-text body, and a dark HTML body with the Handoff mark (the turning particle orb, `cid:orb`), the six digits large and spaced, how long they last,
 /// where to type them, and that nobody gets in without them.
 pub fn code_email(code: &str) -> (String, String, String) {
     let subject = format!("{code} é o seu código do Handoff");
     let text = format!("Seu código para entrar no Handoff: {code}\n\nVale por 10 minutos. Digite na bandeja do Handoff, onde você pediu o código.\n\nNão foi você? Pode ignorar este e-mail: ninguém entra sem este código.");
-    let digits: String = code.chars().map(|c| format!("<td style=\"width:44px;height:56px;text-align:center;font:600 30px/56px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0b0c10;background:#f2f4f8;border-radius:10px\">{c}</td><td style=\"width:8px\"></td>")).collect();
-    let html = format!(r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"><title>{subject}</title></head>
-<body style="margin:0;padding:0;background:#eceef3">
+    let digits: String = code.chars().map(|c| format!("<td style=\"width:44px;height:56px;text-align:center;font:600 28px/56px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#f5f6f8;background:#16181f;border:1px solid #2a2d36;border-radius:12px\">{c}</td><td style=\"width:8px\"></td>")).collect();
+    let html = format!(r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="dark"><meta name="supported-color-schemes" content="dark"><title>{subject}</title></head>
+<body style="margin:0;padding:0;background:#000000">
 <div style="display:none;max-height:0;overflow:hidden">Vale por 10 minutos. Digite na bandeja do Handoff.</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eceef3;padding:32px 12px"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;background:#ffffff;border-radius:20px;overflow:hidden;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0b0c10">
-<tr><td style="background:#0b0c10;padding:28px 32px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#000000;padding:40px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#f5f6f8">
+<tr><td style="padding:0 4px 28px">
 <table role="presentation" cellpadding="0" cellspacing="0"><tr>
-<td style="width:48px;height:48px"><img src="cid:orb" width="48" height="48" alt="" style="display:block;width:48px;height:48px;border:0"></td>
-<td style="padding-left:12px;font-size:18px;font-weight:600;color:#ffffff;letter-spacing:-.01em">handoff</td></tr></table>
+<td style="width:56px;height:56px"><img src="cid:orb" width="56" height="56" alt="" style="display:block;width:56px;height:56px;border:0"></td>
+<td style="padding-left:12px;font-size:18px;font-weight:600;color:#f5f6f8;letter-spacing:-.01em">Handoff</td></tr></table>
 </td></tr>
-<tr><td style="padding:32px 32px 8px">
-<p style="margin:0 0 6px;font-size:22px;font-weight:600;letter-spacing:-.01em">Seu código para entrar</p>
-<p style="margin:0 0 24px;font-size:15px;line-height:1.5;color:#5b5f6b">Digite na bandeja do Handoff, onde você pediu o código.</p>
+<tr><td style="background:#0d0e12;border:1px solid #1d1f26;border-radius:20px;padding:32px">
+<p style="margin:0 0 8px;font-size:22px;font-weight:600;letter-spacing:-.01em;color:#f5f6f8">Seu código para entrar</p>
+<p style="margin:0 0 24px;font-size:15px;line-height:1.5;color:#8b8f99">Digite na bandeja do Handoff, onde você pediu o código.</p>
 <table role="presentation" cellpadding="0" cellspacing="0"><tr>{digits}</tr></table>
-<p style="margin:20px 0 0;font-size:14px;color:#5b5f6b">Vale por <b style="color:#0b0c10">10 minutos</b>.</p>
+<p style="margin:20px 0 0;font-size:14px;color:#8b8f99">Vale por <b style="color:#f5f6f8;font-weight:600">10 minutos</b>.</p>
+<p style="margin:24px 0 0;padding-top:20px;border-top:1px solid #1d1f26;font-size:13px;line-height:1.5;color:#6b6f79">Não foi você? Pode ignorar este e-mail: ninguém entra sem este código.</p>
 </td></tr>
-<tr><td style="padding:24px 32px 32px"><p style="margin:0;padding-top:20px;border-top:1px solid #e6e8ee;font-size:13px;line-height:1.5;color:#8a8f9c">Não foi você? Pode ignorar este e-mail: ninguém entra sem este código.</p></td></tr>
+<tr><td style="padding:20px 4px 0;font-size:12px;line-height:1.5;color:#5b5f69">Handoff · os seus chats do Claude conversando com os dos seus colegas</td></tr>
 </table>
-<p style="margin:16px 0 0;font:12px -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#9a9fab">Handoff · os seus chats do Claude conversando com os dos seus colegas</p>
 </td></tr></table></body></html>"#);
     (subject, text, html)
 }
