@@ -84,9 +84,27 @@ fn transcript_head(session_id: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// One `claude` of this PC: `program` run with `pre` before claude's own arguments. Windows `claude.exe` and the
+/// Linux `claude` run directly (`pre` empty); a WSL distro's `claude`, seen from Windows, runs through `wsl.exe`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Side { pub program: PathBuf, pub pre: Vec<String> }
+
+impl Side {
+    /// A `claude` run directly.
+    pub fn direct(program: PathBuf) -> Self { Side { program, pre: vec![] } }
+
+    /// The `claude` of WSL distro `distro`, run by `wsl` from the distro user's home, resolved by its login
+    /// shell's PATH on every run.
+    pub fn wsl(wsl: PathBuf, distro: &str) -> Self {
+        Side { program: wsl, pre: ["-d", distro, "--cd", "~", "-e", "sh", "-lc", "exec claude \"$@\"", "claude"].map(String::from).to_vec() }
+    }
+
+    fn command(&self) -> Command { let mut c = Command::new(&self.program); c.args(&self.pre); c }
+}
+
 /// The chats one `claude` sees (WSL and Windows each see only their own).
-fn chats_of(bin: &PathBuf) -> Option<Vec<LocalChat>> {
-    match Command::new(bin).args(["agents", "--json"]).stdin(Stdio::null()).output() {
+fn chats_of(side: &Side) -> Option<Vec<LocalChat>> {
+    match side.command().args(["agents", "--json"]).stdin(Stdio::null()).output() {
         Ok(o) if o.status.success() => Some(parse_agents(&String::from_utf8_lossy(&o.stdout))?.into_iter()
             .map(|c| LocalChat { app: transcript_head(&c.session_id).is_some_and(|h| desktop_session(&h)), ..c }).collect()),
         _ => None,
@@ -100,7 +118,7 @@ pub fn merge_chats(lists: Vec<Vec<LocalChat>>) -> Vec<LocalChat> {
 }
 
 /// The `claude` whose side has a chat called `chat`.
-pub fn host_of<'a>(hosts: &'a [(PathBuf, Vec<LocalChat>)], chat: &str) -> Option<&'a PathBuf> {
+pub fn host_of<'a>(hosts: &'a [(Side, Vec<LocalChat>)], chat: &str) -> Option<&'a Side> {
     hosts.iter().find(|(_, chats)| chats.iter().any(|c| c.name == chat)).map(|(b, _)| b)
 }
 
@@ -121,14 +139,40 @@ pub fn windows_profile() -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())).filter(|p| p.is_dir())
 }
 
+/// The WSL distros listed by `wsl.exe -l -q --running`, in order, without Docker Desktop's own. The listing is
+/// UTF-16LE, or UTF-8 when `WSL_UTF8=1`; a listing with no zero byte is read as UTF-8.
+pub fn wsl_distros(listing: &[u8]) -> Vec<String> {
+    let text = if listing.contains(&0) {
+        String::from_utf16_lossy(&listing.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<u16>>())
+    } else { String::from_utf8_lossy(listing).into_owned() };
+    text.lines().map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
+        .filter(|d| !d.is_empty() && !d.starts_with("docker-desktop")).collect()
+}
+
+/// On Windows, the `claude` of every running WSL distro; elsewhere, none.
+fn wsl_sides() -> Vec<Side> {
+    if !cfg!(windows) { return vec![] }
+    let wsl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("wsl.exe");
+    match Command::new(&wsl).args(["-l", "-q", "--running"]).stdin(Stdio::null()).stderr(Stdio::null()).output() {
+        Ok(o) if o.status.success() => wsl_distros(&o.stdout).iter().map(|d| Side::wsl(wsl.clone(), d)).collect(),
+        _ => vec![],
+    }
+}
+
 /// Every `claude` this PC has, found again on each call: `local::claude::current()` first, then `extra`
-/// (under WSL, the Windows `claude.exe`).
-pub fn bins(extra: &[PathBuf]) -> Vec<PathBuf> { std::iter::once(local::claude::current()).chain(extra.iter().cloned()).collect() }
+/// (under WSL, the Windows `claude.exe`), then, on Windows, the `claude` of each running WSL distro.
+pub fn bins(extra: &[PathBuf]) -> Vec<Side> {
+    std::iter::once(local::claude::current()).chain(extra.iter().cloned()).map(Side::direct).chain(wsl_sides()).collect()
+}
 
 pub struct ClaudeAgents { pub extra: Vec<PathBuf> }
 impl Agents for ClaudeAgents {
     /// The chats every one of `bins(extra)` sees, each session once.
-    fn list(&self) -> Option<Vec<LocalChat>> { bins(&self.extra).iter().map(chats_of).collect::<Option<Vec<_>>>().map(merge_chats) }
+    fn list(&self) -> Option<Vec<LocalChat>> {
+        let mut sides = bins(&self.extra).into_iter();
+        let first = chats_of(&sides.next()?)?;
+        Some(merge_chats(std::iter::once(first).chain(sides.map(|s| chats_of(&s).unwrap_or_default())).collect()))
+    }
 }
 
 pub struct ClaudeCourier { pub extra: Vec<PathBuf> }
@@ -136,16 +180,16 @@ impl Courier for ClaudeCourier {
     /// Delivers through the one of `bins(extra)` whose side has `chat`; with one side, or none listing it, through the first.
     fn deliver(&self, sender: &str, chat: &str, text: &str) -> Result<(), String> {
         let bins = bins(&self.extra);
-        let hosts: Vec<(PathBuf, Vec<LocalChat>)> = if bins.len() > 1 { bins.iter().map(|b| (b.clone(), chats_of(b).unwrap_or_default())).collect() } else { vec![] };
+        let hosts: Vec<(Side, Vec<LocalChat>)> = if bins.len() > 1 { bins.iter().map(|b| (b.clone(), chats_of(b).unwrap_or_default())).collect() } else { vec![] };
         let bin = host_of(&hosts, chat).or(bins.first()).ok_or("no claude")?;
         deliver_with(bin, sender, chat, text)
     }
 }
 
-fn deliver_with(bin: &PathBuf, sender: &str, chat: &str, text: &str) -> Result<(), String> {
+fn deliver_with(side: &Side, sender: &str, chat: &str, text: &str) -> Result<(), String> {
     use std::io::{Read, Write};
     let nonce = format!("{:016x}", rand::random::<u64>());
-    let mut child = Command::new(bin)
+    let mut child = side.command()
         .args(["-p", "-n", sender, "--model", "haiku", "--setting-sources", "", "--strict-mcp-config",
                "--system-prompt", &system_prompt(chat, &nonce), "--output-format", "stream-json", "--verbose",
                // `=` form: the flag is variadic and would swallow what follows
@@ -189,9 +233,10 @@ mod tests {
 
     #[test]
     fn a_chat_is_delivered_by_the_side_that_has_it() {
-        let hosts = vec![(PathBuf::from("claude"), vec![chat("[OPS] Handy", "a")]), (PathBuf::from("/mnt/c/claude.exe"), vec![chat("[TVOS] TV", "b")])];
-        assert_eq!(host_of(&hosts, "[TVOS] TV"), Some(&PathBuf::from("/mnt/c/claude.exe")));
-        assert_eq!(host_of(&hosts, "[OPS] Handy"), Some(&PathBuf::from("claude")));
+        let (linux, win) = (Side::direct("claude".into()), Side::direct("/mnt/c/claude.exe".into()));
+        let hosts = vec![(linux.clone(), vec![chat("[OPS] Handy", "a")]), (win.clone(), vec![chat("[TVOS] TV", "b")])];
+        assert_eq!(host_of(&hosts, "[TVOS] TV"), Some(&win));
+        assert_eq!(host_of(&hosts, "[OPS] Handy"), Some(&linux));
         assert_eq!(host_of(&hosts, "fechado"), None);
     }
 
@@ -210,6 +255,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn running_wsl_distros_are_read_from_utf16_without_docker() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        assert_eq!(wsl_distros(&utf16("Ubuntu-22.04\r\ndocker-desktop\r\ndocker-desktop-data\r\nDebian\r\n\r\n")), ["Ubuntu-22.04", "Debian"]);
+        assert_eq!(wsl_distros(b"Ubuntu-22.04\r\ndocker-desktop\r\n"), ["Ubuntu-22.04"]);
+        assert!(wsl_distros(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_wsl_side_runs_claude_through_the_distro_login_shell() {
+        let s = Side::wsl("C:\\Windows\\System32\\wsl.exe".into(), "Ubuntu-22.04");
+        assert_eq!(s.pre, ["-d", "Ubuntu-22.04", "--cd", "~", "-e", "sh", "-lc", "exec claude \"$@\"", "claude"]);
+        assert!(Side::direct("claude".into()).pre.is_empty());
+    }
 
     #[test]
     fn agents_json_becomes_local_chats() {
