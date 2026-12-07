@@ -30,6 +30,7 @@ fn tools() -> Value {
         {"name": "handoff_mailbox", "description": "List this PC's mailbox: packages and texts that could not reach a chat when they arrived.", "inputSchema": {"type": "object", "properties": {}}},
         {"name": "handoff_mail_to", "description": "Deliver a mailbox item into an open chat of this PC (taking it off the mailbox). Waits for the delivery.",
          "inputSchema": {"type": "object", "required": ["pkg", "chat"], "properties": {"pkg": s("Mailbox item id (from handoff_mailbox)."), "chat": s("The chat's name or session id; usually your own.")}}},
+        {"name": "handoff_mail_read", "description": "Read a mailbox item in full here (text and saved files), taking it off the mailbox; needs no open chat.", "inputSchema": {"type": "object", "required": ["pkg"], "properties": {"pkg": s("Mailbox item id (from handoff_mailbox).")}}},
         {"name": "handoff_mail_discard", "description": "Delete a mailbox item.", "inputSchema": {"type": "object", "required": ["pkg"], "properties": {"pkg": s("Mailbox item id.")}}},
         {"name": "handoff_rechat", "description": "Move this side of a connection to another open chat (e.g. after a restart or rename); texts parked for it are then delivered there.",
          "inputSchema": {"type": "object", "required": ["conn", "chat"], "properties": {"conn": s("Connection id."), "chat": s("The chat's name or session id.")}}}
@@ -52,6 +53,7 @@ pub fn to_req(tool: &str, a: Value) -> Result<LocalReq, String> {
         "handoff_ping" => LocalReq::Ping { conn: arg(&a, "conn")? },
         "handoff_mailbox" => LocalReq::FetchMailbox,
         "handoff_mail_to" => LocalReq::MailTo { pkg: arg(&a, "pkg")?, chat: arg(&a, "chat")? },
+        "handoff_mail_read" => LocalReq::ReadMail { pkg: arg(&a, "pkg")? },
         "handoff_mail_discard" => LocalReq::DiscardMail { pkg: arg(&a, "pkg")? },
         "handoff_rechat" => LocalReq::Rechat { conn: arg(&a, "conn")?, chat: arg(&a, "chat")? },
         other => return Err(format!("unknown tool: {other}")),
@@ -99,7 +101,7 @@ async fn ask_daemon(req: LocalReq) -> anyhow::Result<LocalEvent> {
     r.headers_mut().insert("authorization", format!("Bearer {}", secret.trim()).parse()?);
     let (mut ws, _) = tokio_tungstenite::connect_async(r).await?;
     ws.send(Message::Text(serde_json::to_string(&req)?.into())).await?;
-    let secs = if matches!(req, LocalReq::MailTo { .. }) { 90 } else { 10 };
+    let secs = if matches!(req, LocalReq::MailTo { .. } | LocalReq::ReadMail { .. }) { 90 } else { 10 };
     let answer = tokio::time::timeout(Duration::from_secs(secs), async {
         while let Some(Ok(Message::Text(t))) = ws.next().await {
             if let Ok(ev) = serde_json::from_str::<LocalEvent>(&t) && local::answers(&req, &ev) { return Some(ev); }
@@ -185,10 +187,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_the_ten_tools() {
+    fn tools_list_has_the_eleven_tools() {
         let out = rpc_local(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = out["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["handoff_pair", "handoff_say", "handoff_conns", "handoff_take", "handoff_end", "handoff_ping", "handoff_mailbox", "handoff_mail_to", "handoff_mail_discard", "handoff_rechat"]);
+        assert_eq!(names, ["handoff_pair", "handoff_say", "handoff_conns", "handoff_take", "handoff_end", "handoff_ping", "handoff_mailbox", "handoff_mail_to", "handoff_mail_read", "handoff_mail_discard", "handoff_rechat"]);
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub enum LocalReq {
     SetPaused { on: bool },
     /// Deliver mailbox item `pkg` into the local chat `chat` (a name or a session id), taking it off the mailbox.
     MailTo { pkg: String, chat: String },
+    ReadMail { pkg: String },
     /// Move this side of `conn` to the local chat `chat` (a name or a session id).
     Rechat { conn: String, chat: String },
 }
@@ -95,13 +96,15 @@ pub enum LocalEvent {
 
 /// Whether `ev` answers `req`; other events (state broadcasts, pairings) are skipped. `end`, `conns` and `rechat` answer
 /// with the state; `say` and `ping` only with the relay's `PeerState` or an error; `fetch_mailbox` with the mailbox;
-/// `mail_to` with the delivery of that package. A `ping` that finds the peer online is answered again by `PeerChat`.
+/// `mail_to` with the delivery of that package; `read_mail` with that package taken. A `ping` that finds the peer online is answered again by `PeerChat`.
 pub fn answers(req: &LocalReq, ev: &LocalEvent) -> bool {
     let peer = matches!(req, LocalReq::Say { .. } | LocalReq::Ping { .. });
     match (req, ev) {
         (_, LocalEvent::Error { .. }) => true,
         (LocalReq::MailTo { pkg, .. }, LocalEvent::Delivered { pkg: p, .. } | LocalEvent::DeliveryFailed { pkg: p, .. }) => p == pkg,
         (LocalReq::MailTo { .. }, _) => false,
+        (LocalReq::ReadMail { pkg }, LocalEvent::Taken { pkg: p, .. }) => p == pkg,
+        (LocalReq::ReadMail { .. }, _) => false,
         (LocalReq::FetchMailbox, LocalEvent::Mailbox { .. }) => true,
         (LocalReq::Ping { conn }, LocalEvent::PeerChat { conn: c, .. }) => c == conn,
         (_, LocalEvent::PeerState { .. }) => peer,
@@ -121,6 +124,16 @@ mod tests {
         let s = serde_json::to_string(&r).unwrap();
         assert_eq!(s, r#"{"t":"accept","pkg":"p1","chat":"Telas do FA"}"#);
         assert_eq!(serde_json::from_str::<LocalReq>(&s).unwrap(), r);
+    }
+
+    #[test]
+    fn read_mail_is_answered_only_by_that_package_taken() {
+        let r = LocalReq::ReadMail { pkg: "p1".into() };
+        let taken = |pkg: &str| LocalEvent::Taken { pkg: pkg.into(), from: "c@m.com".into(), summary: "s".into(), message: "m".into(), paths: vec![] };
+        assert!(answers(&r, &taken("p1")));
+        assert!(!answers(&r, &taken("p2")));
+        assert!(!answers(&r, &LocalEvent::Ok));
+        assert!(answers(&r, &LocalEvent::Error { code: "offline".into() }));
     }
 
     #[test]

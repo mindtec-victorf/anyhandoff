@@ -357,6 +357,22 @@ mod tests {
     }
 
     #[test]
+    fn a_mailbox_item_read_from_the_terminal_comes_back_whole_and_reaches_no_chat() {
+        let agents = std::sync::Arc::new(crate::ports::fakes::FakeAgents::with(&[]));
+        let (_d, mut g) = crate::gate::testkit::gate_with(agents);
+        let peer = KeyPair::generate();
+        let (k, pkg) = (g.keys.public_b64(), "p9".to_string());
+        let summary = proto::seal::seal(&peer, &k, &format!("pkg:{pkg}:summary"), 1, "conexão k1: oi".as_bytes()).unwrap();
+        let body = local::PackageBody { message: "aguardando o OK do Victor, texto inteiro".into(), files: vec![] };
+        let body = proto::seal::seal(&peer, &k, &format!("pkg:{pkg}:body"), 1, &serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(g.on_local(LocalReq::ReadMail { pkg: pkg.clone() }), vec![Action::Relay(ClientMsg::OpenMail { pkg: pkg.clone() })]);
+        let out = g.on_relay(ServerMsg::Incoming { pkg: pkg.clone(), from: "c@m.com".into(), from_chat: "Telas".into(), kind: proto::msg::Kind::Loose, summary, body, from_mailbox: true });
+        assert!(out.iter().any(|a| matches!(a, Action::Ui(LocalEvent::Taken { pkg: p, message, .. }) if *p == pkg && message.ends_with("texto inteiro"))), "{out:?}");
+        assert!(!out.iter().any(|a| matches!(a, Action::Deliver { .. })), "{out:?}");
+        assert!(g.store.state().delivered.contains(&pkg));
+    }
+
+    #[test]
     fn mailbox_items_go_into_a_chat_by_name_or_id_and_unknown_chats_are_refused() {
         let (_d, mut g, _peer) = linked();
         assert_eq!(g.on_local(LocalReq::MailTo { pkg: "p1".into(), chat: "id-Docs FA".into() }), vec![Action::Relay(ClientMsg::OpenMail { pkg: "p1".into() })]);
