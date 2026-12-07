@@ -1,6 +1,8 @@
 [package]
 name = "mcp"
 version = "0.1.0"
+description = "Handoff, servidor MCP"
+build = "../../winres.rs"
 edition.workspace = true
 license.workspace = true
 
@@ -15,3 +17,6 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
 tokio-tungstenite = "0.26"
+
+[build-dependencies]
+winresource = "0.1"

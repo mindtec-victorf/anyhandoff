@@ -1,6 +1,8 @@
 [package]
 name = "relay"
 version = "0.1.0"
+description = "Handoff Relay"
+build = "../../winres.rs"
 edition.workspace = true
 license.workspace = true
 
@@ -33,3 +35,6 @@ local = { path = "../local" }
 client = { path = "../client" }
 tokio-tungstenite = "0.26"
 tempfile = "3"
+
+[build-dependencies]
+winresource = "0.1"
