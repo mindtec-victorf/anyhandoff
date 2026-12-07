@@ -77,6 +77,7 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
         ["ping", conn] => Ok(LocalReq::Ping { conn: conn.to_string() }),
         ["mailbox"] => Ok(LocalReq::FetchMailbox),
         ["mailbox", "open", pkg, "--chat", chat] => Ok(LocalReq::MailTo { pkg: pkg.to_string(), chat: chat.to_string() }),
+        ["mailbox", "read", pkg] => Ok(LocalReq::ReadMail { pkg: pkg.to_string() }),
         ["mailbox", "discard", pkg] => Ok(LocalReq::DiscardMail { pkg: pkg.to_string() }),
         ["rechat", conn, "--chat", chat] => Ok(LocalReq::Rechat { conn: conn.to_string(), chat: chat.to_string() }),
         _ => Err(USAGE.into()),
@@ -123,7 +124,7 @@ async fn run(req: LocalReq) -> anyhow::Result<()> {
     let pair = matches!(req, LocalReq::Pair { .. });
     let mut ws = open().await?;
     send(&mut ws, &req).await?;
-    let ev = answer(&mut ws, &req, if matches!(req, LocalReq::MailTo { .. }) { 90 } else { 10 }).await?;
+    let ev = answer(&mut ws, &req, if matches!(req, LocalReq::MailTo { .. } | LocalReq::ReadMail { .. }) { 90 } else { 10 }).await?;
     if let (LocalReq::Ping { conn }, LocalEvent::PeerState { online: true, .. }) = (&req, &ev) {
         let chat = loop {
             match answer(&mut ws, &req, 15).await { Ok(e @ LocalEvent::PeerChat { .. }) => break Some(e), Ok(_) => continue, Err(_) => break None }
@@ -362,6 +363,7 @@ mod tests {
         assert_eq!(req(&["mailbox"]), Ok(LocalReq::FetchMailbox));
         assert_eq!(req(&["mailbox", "open", "p1", "--chat", "Docs FA"]), Ok(LocalReq::MailTo { pkg: "p1".into(), chat: "Docs FA".into() }));
         assert_eq!(req(&["mailbox", "discard", "p1"]), Ok(LocalReq::DiscardMail { pkg: "p1".into() }));
+        assert_eq!(req(&["mailbox", "read", "p1"]), Ok(LocalReq::ReadMail { pkg: "p1".into() }));
         assert_eq!(req(&["rechat", "k1", "--chat", "Docs FA"]), Ok(LocalReq::Rechat { conn: "k1".into(), chat: "Docs FA".into() }));
         assert!(req(&["mailbox", "open", "p1"]).is_err());
         let mail_to = req(&["mailbox", "open", "p1", "--chat", "X"]).unwrap();

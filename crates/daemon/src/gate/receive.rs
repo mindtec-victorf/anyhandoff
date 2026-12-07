@@ -95,6 +95,12 @@ impl Gate {
             .find(|p| !self.state.delivered.contains(p) && from.as_ref().is_none_or(|f| self.received.get(*p).is_some_and(|r| &r.from == f)))
             .cloned();
         let Some(pkg) = pick else { return vec![Action::Ui(LocalEvent::Error { code: "nothing_to_take".into() })] };
+        self.taken(pkg)
+    }
+
+    /// Hands received package `pkg` to the asking terminal (sender, summary, message, saved files) and marks it
+    /// delivered, so no chat gets it afterwards.
+    pub(crate) fn taken(&mut self, pkg: String) -> Vec<Action> {
         let r = &self.received[&pkg];
         let ev = LocalEvent::Taken { pkg: pkg.clone(), from: r.from.clone(), summary: r.summary.clone(), message: r.message.clone(), paths: r.paths.iter().map(|p| p.display().to_string()).collect() };
         self.state.delivered.push(pkg);

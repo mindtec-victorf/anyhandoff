@@ -1,5 +1,5 @@
 //! The daemon's core: a pure state machine. Local requests and relay messages in, actions out.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use local::{ConnView, LocalEvent, LocalReq, PackageBody};
@@ -90,6 +90,7 @@ pub struct Gate {
     pub(crate) arrivals: HashMap<String, Vec<u64>>,
     /// Mailbox package → local chat it goes into as soon as the relay hands it over.
     pub(crate) redeliver: HashMap<String, String>,
+    pub(crate) reading: HashSet<String>,
 }
 
 impl Gate {
@@ -97,7 +98,7 @@ impl Gate {
         let keys = store.keys();
         let state = store.state();
         let email = store.config().email;
-        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new(), last_sent: 0, arrivals: HashMap::new(), redeliver: HashMap::new() }
+        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new(), last_sent: 0, arrivals: HashMap::new(), redeliver: HashMap::new(), reading: HashSet::new() }
     }
 
     pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
@@ -134,6 +135,7 @@ impl Gate {
                 vec![Action::Relay(ClientMsg::DiscardMail { pkg }), Action::Ui(LocalEvent::Ok)]
             }
             LocalReq::MailTo { pkg, chat } => self.mail_to(pkg, &chat),
+            LocalReq::ReadMail { pkg } => { self.unpark(&pkg); self.reading.insert(pkg.clone()); vec![Action::Relay(ClientMsg::OpenMail { pkg })] }
             LocalReq::Rechat { conn, chat } => self.rechat(conn, &chat),
             LocalReq::Recall { pkg, to } => vec![Action::Relay(ClientMsg::Recall { pkg, to })],
             LocalReq::ToMailbox { pkg } => vec![Action::Relay(ClientMsg::ToMailbox { pkg })],
@@ -160,7 +162,8 @@ impl Gate {
             ServerMsg::Incoming { pkg, from, from_chat, kind, summary, body, from_mailbox } => {
                 let mut out = self.incoming(pkg.clone(), from, from_chat, kind, &summary, &body, from_mailbox);
                 if from_mailbox { self.mailbox = self.mailbox.saturating_sub(1) }
-                if let Some(chat) = self.redeliver.remove(&pkg) && self.received.contains_key(&pkg) { out.extend(self.accept(pkg, chat)) }
+                if self.reading.remove(&pkg) && self.received.contains_key(&pkg) { out.extend(self.taken(pkg)) }
+                else if let Some(chat) = self.redeliver.remove(&pkg) && self.received.contains_key(&pkg) { out.extend(self.accept(pkg, chat)) }
                 out
             }
             ServerMsg::Mailbox { items } => self.mailbox_list(items),

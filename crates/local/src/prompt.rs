@@ -16,8 +16,9 @@ pub fn ai_prompt(email: &str, cli: &str) -> String {
   Se a outra ponta estiver fora do ar, o comando avisa que a mensagem não foi entregue.
 - Saber se a outra ponta de uma conversa está no ar e com o chat aberto:
   handoff ping <conexão>
-- Ver a caixa postal (o que chegou quando o chat estava fechado), entregar um item num chat ou apagá-lo:
+- Ver a caixa postal (o que chegou quando o chat estava fechado), ler um item inteiro aqui, entregar num chat ou apagá-lo:
   handoff mailbox
+  handoff mailbox read <item>
   handoff mailbox open <item> --chat 'nome deste chat'
   handoff mailbox discard <item>
   O que fica na caixa postal porque o chat estava fechado é entregue sozinho quando o chat volta.
