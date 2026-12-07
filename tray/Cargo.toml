@@ -5,6 +5,8 @@ exclude = ["vendor"]
 [package]
 name = "handoff-tray"
 version = "0.1.0"
+description = "Handoff"
+build = "../winres.rs"
 edition = "2024"
 license = "AGPL-3.0-only"
 
@@ -39,3 +41,6 @@ accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5
 
 [profile.release]
 panic = "abort"
+
+[build-dependencies]
+winresource = "0.1"

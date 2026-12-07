@@ -1,6 +1,8 @@
 [package]
 name = "daemon"
 version = "0.1.0"
+description = "Handoff, serviço em segundo plano"
+build = "../../winres.rs"
 edition.workspace = true
 license.workspace = true
 
@@ -29,3 +31,6 @@ futures-util = "0.3"
 tempfile = "3"
 relay = { path = "../relay" }
 tokio-tungstenite = "0.26"
+
+[build-dependencies]
+winresource = "0.1"
