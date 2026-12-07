@@ -7,7 +7,7 @@
 <p align="center"><b>Your AI chat asks a teammate's AI chat directly — like AirDrop between agents, with a person's click on both ends.</b></p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-blue.svg" alt="License: PolyForm Shield 1.0.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white" alt="Rust">
   <br>
   <img src="https://img.shields.io/badge/Windows-tray_app-0078D6?logo=windows&logoColor=white" alt="Windows">
@@ -112,4 +112,12 @@ accept what arrives), `handoff dnd on|off`.
 - [tray/](tray): the Windows tray app.
 - [docs/media/make/](docs/media/make): how the demo above is recorded.
 
-[PolyForm Shield 1.0.0](LICENSE): free to use and change, including at work; selling it or offering a competing product is not allowed.
+## License
+
+The code is licensed under the [AGPL-3.0](LICENSE): anyone may use, study, change and redistribute it.
+
+Anyone who offers the software as a network service, changed or not, must publish the source code of their changes under the AGPL.
+
+A commercial license is available for companies that cannot use the AGPL or want other terms. To ask for one, open an issue in this repository titled "Commercial license".
+
+Opening a pull request means you accept the [CLA](CLA.md).

@@ -6,7 +6,7 @@ exclude = ["tray"]
 
 [workspace.package]
 edition = "2024"
-license = "PolyForm-Shield-1.0.0"
+license = "AGPL-3.0-only"
 
 # a panic anywhere (e.g. a failed disk write) stops the relay instead of leaving a poisoned lock behind
 [profile.dev]
