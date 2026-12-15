@@ -82,7 +82,7 @@ mod tests {
         h.handle(1, SessionId(1), send("p1", Kind::Pairing));
         h.handle(2, SessionId(2), ClientMsg::Accept { pkg: "p1".into(), chat: "Telas".into() });
         let conn = h.store.conns_of("v@m.com")[0].id.clone();
-        h.handle(3, SessionId(1), ClientMsg::Peer { conn: conn.clone(), text: Sealed("olá".into()) });
+        h.handle(3, SessionId(1), ClientMsg::Peer { conn: conn.clone(), text: Sealed("olá".into()), files: None });
         h.handle(4, SessionId(1), send("p2", Kind::Loose));
         h.handle(5, SessionId(2), ClientMsg::End { conn });
         h.disconnect(6, SessionId(1));

@@ -18,7 +18,12 @@ pub struct SessionId(pub u64);
 #[derive(Debug, PartialEq)]
 pub enum Out { To(SessionId, ServerMsg), Close(SessionId) }
 
-pub(crate) struct Sess { pub email: String, pub hello: bool, pub last_seen: u64, pub ip: Option<String> }
+pub(crate) struct Sess { pub email: String, pub hello: bool, pub last_seen: u64, pub ip: Option<String>, pub busy_until: u64 }
+
+impl Sess {
+    /// Whether the session still counts as alive at `now`, given the relay's `offline_ms`.
+    pub(crate) fn alive(&self, now: u64, offline_ms: u64) -> bool { now.saturating_sub(self.last_seen) <= offline_ms || now <= self.busy_until }
+}
 
 pub struct Hub {
     pub(crate) t: Timings,
@@ -48,11 +53,15 @@ impl Hub {
         self.clock = now;
         let Some(sess) = self.sessions.get_mut(&sid) else { return vec![] };
         sess.last_seen = now;
+        sess.busy_until = match msg {
+            ClientMsg::Expect { bytes } if sess.hello => now.saturating_add(bytes.min(2 * proto::timing::MAX_SEALED_BYTES as u64) * 1000 / proto::timing::MIN_UPLOAD_BYTES_PER_S),
+            _ => 0,
+        };
         if !sess.hello && !matches!(msg, ClientMsg::Hello { .. }) { return vec![err(sid, "hello_first")]; }
         let email = sess.email.clone();
         match msg {
             ClientMsg::Hello { pubkey, status } => self.hello(sid, &email, &pubkey, status),
-            ClientMsg::Heartbeat => vec![],
+            ClientMsg::Heartbeat | ClientMsg::Expect { .. } => vec![],
             ClientMsg::SetStatus { status } => { self.status.insert(email, status); vec![] }
             ClientMsg::SetVisible { visible } => { if visible { self.hidden.remove(&email); } else { self.hidden.insert(email); } vec![] }
             ClientMsg::Directory => vec![Out::To(sid, ServerMsg::Directory { people: self.directory(now, &email) })],
@@ -67,7 +76,7 @@ impl Hub {
             ClientMsg::Busy { pkg } => self.busy(now, &email, &pkg),
             ClientMsg::Accept { pkg, chat } => self.accept(now, sid, &email, &pkg, chat),
             ClientMsg::ToMailbox { pkg } => self.to_mailbox(now, sid, &email, &pkg),
-            ClientMsg::Peer { conn, text } => self.peer(sid, &email, &conn, text),
+            ClientMsg::Peer { conn, text, files } => self.peer(sid, &email, &conn, text, files),
             ClientMsg::Park { conn, pkg, summary, body } => self.park(now, sid, &email, &conn, pkg, summary, body),
             ClientMsg::End { conn } => self.end(sid, &email, &conn),
             ClientMsg::Ping { conn } => self.ping(sid, &email, &conn),

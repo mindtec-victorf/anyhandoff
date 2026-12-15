@@ -16,6 +16,9 @@ pub enum TrayState { Out, Idle, Live, Mail, Ink }
 /// Hosting this network's relay from the tray (Configurações → Relay desta rede).
 pub enum HostState { Off, Starting, On { url: String }, Failed(String) }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateState { Unknown, Checking, Current { checked_at: f64 }, Available, Updating, Failed(String) }
+
 /// A send waiting for its recipient (files and note), kept while the contact list is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft { pub files: Vec<String>, pub note: String }
@@ -63,6 +66,8 @@ pub enum Action {
     AddFiles(Vec<String>), Note(String), To(String), Send, ToggleFav(String), Close,
     /// "Procurar o Handoff na rede"; its answer: the relays found (none: ask for the invite).
     FindRelays, RelaysFound(Vec<String>), UseRelay(String), SetVisible(bool), SetPaused(bool),
+    CheckUpdate, UpdateChecked(Result<bool, String>), StartUpdate,
+    UpdateEnded(Result<bool, String>),
 }
 
 /// What the asking side reads when its pairing ends.
@@ -89,7 +94,7 @@ pub fn fail_text(screen: &Screen) -> Option<(String, String)> {
         FailReason::Dnd => (format!("{n} está ocupado"), "Em não perturbe".to_string()),
         FailReason::NotShown => (format!("Não chegou à tela de {n}"), "O app recebeu, mas não exibiu em 10 s".to_string()),
         FailReason::NoAnswer => (format!("{n} não respondeu"), "Ficou 2 min na tela; está na caixa postal dele".to_string()),
-        FailReason::Limit => ("Limite de 3 conexões".to_string(), "Encerre uma para parear".to_string()),
+        FailReason::Limit => (format!("Limite de {} conexões", proto::timing::MAX_CONNS), "Encerre uma para parear".to_string()),
         FailReason::Cancelled => ("Pedido cancelado".to_string(), "O admin do time cancelou este pareamento".to_string()),
     };
     Some((t, l))
@@ -100,7 +105,7 @@ pub fn pairing_text(peer: &str, state: &PairState) -> Option<String> {
         PairState::Paired { .. } => Some(format!("Pareado com {peer}")),
         PairState::Failed { reason, .. } => Some(format!("{peer} {}", match reason {
             FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe (ficou na caixa postal)",
-            FailReason::NotShown => "não recebeu o pedido na tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "atingiu o limite de 3 conexões", FailReason::Cancelled => "teve o pedido cancelado pelo admin",
+            FailReason::NotShown => "não recebeu o pedido na tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "atingiu o limite de 5 conexões", FailReason::Cancelled => "teve o pedido cancelado pelo admin",
         })),
         _ => None,
     }
@@ -174,11 +179,12 @@ pub struct Ui {
     pub paused: bool,
     /// The app should look for relays on the network (it runs the search, then `RelaysFound`).
     pub scan: bool,
+    pub update: UpdateState,
 }
 
 impl Ui {
     pub fn new(contacts: Contacts) -> Ui {
-        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None, people: vec![], visible: true, paused: false, scan: false }
+        Ui { screen: Screen::Hidden, email: None, dnd: false, conns: vec![], mailbox: vec![], mailbox_count: 0, contacts, up: false, hue: 211.0, host: HostState::Off, blurred_at: None, shown_at: f64::NEG_INFINITY, queue: VecDeque::new(), sending: None, people: vec![], visible: true, paused: false, scan: false, update: UpdateState::Unknown }
     }
 
     pub fn tray(&self) -> TrayState {
@@ -380,6 +386,22 @@ impl Ui {
             Action::Copied(what) => { self.note(what, now); vec![] }
             Action::HostUp(url) => { self.host = HostState::On { url }; vec![] }
             Action::HostFailed(why) => { self.host = HostState::Failed(why); vec![] }
+            Action::CheckUpdate => { if self.update != UpdateState::Updating { self.update = UpdateState::Checking } vec![] }
+            Action::UpdateChecked(r) => {
+                if self.update != UpdateState::Updating {
+                    self.update = match r { Ok(true) => UpdateState::Available, Ok(false) => UpdateState::Current { checked_at: now }, Err(why) => UpdateState::Failed(why) };
+                }
+                vec![]
+            }
+            Action::StartUpdate => { self.update = UpdateState::Updating; self.screen = Screen::Settings; vec![] }
+            Action::UpdateEnded(r) => {
+                self.update = match r {
+                    Ok(false) => UpdateState::Current { checked_at: now },
+                    Ok(true) => UpdateState::Failed("A atualização não terminou. Rode handoff update no terminal para ver o motivo.".into()),
+                    Err(why) => UpdateState::Failed(why),
+                };
+                vec![]
+            }
             Action::SetHue(h) => { self.hue = h; vec![] }
             Action::Hover(on) => { if let Screen::Incoming { hover, .. } = &mut self.screen { *hover = on; } vec![] }
             Action::Query(q) => { if let Screen::PickChat { query, .. } = &mut self.screen { *query = q; } vec![] }
@@ -1137,5 +1159,27 @@ mod tests {
         u.act(Action::Accept, 3.0);
         assert!(wants_focus(&u.screen), "the chat list has a search field");
         for s in [Screen::Menu, Screen::Settings, Screen::Panel { tab: Tab::Conns }, Screen::Contacts { query: String::new(), sel: 0, draft: None }] { assert!(wants_focus(&s), "{s:?}") }
+    }
+
+    #[test]
+    fn the_version_check_and_the_update_move_the_settings() {
+        let mut u = online();
+        assert_eq!(u.update, UpdateState::Unknown);
+        u.act(Action::CheckUpdate, 1.0);
+        assert_eq!(u.update, UpdateState::Checking);
+        u.act(Action::UpdateChecked(Ok(false)), 2.0);
+        assert_eq!(u.update, UpdateState::Current { checked_at: 2.0 });
+        u.act(Action::UpdateChecked(Err("O relay não respondeu".into())), 3.0);
+        assert!(matches!(&u.update, UpdateState::Failed(m) if m.contains("relay")));
+        u.act(Action::UpdateChecked(Ok(true)), 4.0);
+        assert_eq!(u.update, UpdateState::Available);
+        u.act(Action::StartUpdate, 5.0);
+        assert_eq!((u.update.clone(), u.screen.clone()), (UpdateState::Updating, Screen::Settings));
+        u.act(Action::UpdateChecked(Ok(false)), 6.0);
+        assert_eq!(u.update, UpdateState::Updating, "an answer arriving late does not undo the update");
+        u.act(Action::UpdateEnded(Ok(true)), 7.0);
+        assert!(matches!(&u.update, UpdateState::Failed(m) if m.contains("handoff update")));
+        u.act(Action::UpdateEnded(Ok(false)), 8.0);
+        assert_eq!(u.update, UpdateState::Current { checked_at: 8.0 });
     }
 }

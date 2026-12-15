@@ -18,7 +18,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["to_email", "summary", "message", "my_chat"], "properties": {
             "to_email": s("The colleague's email."), "summary": s("One short line saying what this is about; shown on their screen."),
             "message": s("The handoff itself."), "my_chat": s(MY_CHAT),
-            "files": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files to send along (20 MiB in total)."},
+            "files": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files to send along (100 MiB in total)."},
             "new": {"type": "boolean", "description": "Open another connection even if this chat already talks to that person (otherwise the open one is used)."}}}},
         {"name": "handoff_say", "description": "Send text to the paired chat on the other side of a connection. Text only, never files.",
          "inputSchema": {"type": "object", "required": ["conn", "text"], "properties": {"conn": s("Connection id (from handoff_conns or the pairing message)."), "text": s("What to say.")}}},
@@ -43,7 +43,7 @@ pub fn to_req(tool: &str, a: Value) -> Result<LocalReq, String> {
         "handoff_pair" => LocalReq::Pair {
             to: arg(&a, "to_email")?, summary: arg(&a, "summary")?, message: arg(&a, "message")?, my_chat: arg(&a, "my_chat")?,
             files: a.get("files").and_then(|f| f.as_array()).map(|f| f.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
-            new: a.get("new").and_then(|v| v.as_bool()).unwrap_or(false),
+            new: a.get("new").and_then(|v| v.as_bool()).unwrap_or(false), my_chat_id: String::new(),
         },
         "handoff_say" => LocalReq::Say { conn: arg(&a, "conn")?, text: arg(&a, "text")? },
         "handoff_conns" => LocalReq::Conns,
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn pair_args_become_a_pair_request() {
         let r = to_req("handoff_pair", json!({"to_email":"c@m.com","summary":"s","message":"m","my_chat":"Docs FA"})).unwrap();
-        assert_eq!(r, LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Docs FA".into(), new: false });
+        assert_eq!(r, LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Docs FA".into(), new: false, my_chat_id: String::new() });
         let r = to_req("handoff_pair", json!({"to_email":"c@m.com","summary":"s","message":"m","my_chat":"x","files":["/a.png"]})).unwrap();
         assert!(matches!(r, LocalReq::Pair { files, .. } if files == vec!["/a.png".to_string()]));
     }

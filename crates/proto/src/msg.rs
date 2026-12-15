@@ -73,10 +73,11 @@ pub enum ClientMsg {
     Directory,
     /// Whether I show up in my colleagues' directory (default: yes).
     SetVisible { visible: bool },
-    Peer { conn: ConnId, text: Sealed },
+    Peer { conn: ConnId, text: Sealed, #[serde(default, skip_serializing_if = "Option::is_none")] files: Option<Sealed> },
     Park { conn: ConnId, pkg: PkgId, summary: Sealed, body: Sealed },
     End { conn: ConnId },
     Ping { conn: ConnId },
+    Expect { bytes: u64 },
 }
 
 /// Relay → client.
@@ -90,7 +91,7 @@ pub enum ServerMsg {
     Sent { pkg: PkgId, to_mailbox: bool },
     Pairing { pkg: PkgId, state: PairState },
     Mailbox { items: Vec<MailItem> },
-    Peer { conn: ConnId, from: Email, text: Sealed },
+    Peer { conn: ConnId, from: Email, text: Sealed, #[serde(default, skip_serializing_if = "Option::is_none")] files: Option<Sealed> },
     Ended { conn: ConnId },
     /// Whether a `Recall` took the package back (false: not there anymore, or not yours).
     Recalled { pkg: PkgId, ok: bool },
@@ -98,6 +99,7 @@ pub enum ServerMsg {
     Directory { people: Vec<Person> },
     Pong { conn: ConnId, online: bool },
     Error { code: String },
+    Expect { bytes: u64 },
 }
 
 #[cfg(test)]

@@ -54,7 +54,7 @@ pub async fn connect(base: &str, token: &str, keys: &KeyPair, status: Status) ->
 /// As `connect`, with the heartbeat interval spelled out (tests run the relay on short timings). Every beat sends a
 /// `Heartbeat` and a WebSocket ping; the session ends (its `rx` closes) when nothing at all, not even a pong, arrives
 /// for 10 beats or 30 s, whichever is longer, so a connection left dead by a network change is noticed and the caller
-/// reconnects, while a 20 MiB package still has 30 s to arrive.
+/// reconnects; a message announced by `Expect` gets as long as it takes at `MIN_UPLOAD_BYTES_PER_S`.
 pub async fn connect_with(base: &str, token: &str, keys: &KeyPair, status: Status, heartbeat_ms: u64) -> anyhow::Result<Session> {
     let silence = Duration::from_millis(10 * heartbeat_ms).max(Duration::from_secs(30));
     open_session(base, token, keys, status, heartbeat_ms, silence).await
@@ -65,7 +65,6 @@ async fn open_session(base: &str, token: &str, keys: &KeyPair, status: Status, h
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let mut req = format!("{}/ws", http_to_ws(base)).into_client_request()?;
     req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
-    // a full mailbox listing or a 20 MiB package must fit in one message
     let limit = 4 * MAX_SEALED_BYTES;
     let config = WebSocketConfig::default().max_message_size(Some(limit)).max_frame_size(Some(limit));
     let (ws, _) = tokio_tungstenite::connect_async_with_config(req, Some(config), false).await?;
@@ -86,14 +85,24 @@ async fn open_session(base: &str, token: &str, keys: &KeyPair, status: Status, h
                 }
             };
             let Ok(text) = serde_json::to_string(&msg) else { continue };
+            if text.len() > 1024 * 1024 {
+                let expect = serde_json::to_string(&ClientMsg::Expect { bytes: text.len() as u64 }).expect("expect json");
+                if sink.send(Message::Text(expect.into())).await.is_err() { break }
+            }
             if sink.send(Message::Text(text.into())).await.is_err() { break }
         }
         let _ = sink.close().await;
     });
     tokio::spawn(async move {
-        while let Ok(Some(Ok(m))) = tokio::time::timeout(silence, stream.next()).await {
+        let mut wait = silence;
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(wait, stream.next()).await {
+            wait = silence;
             let Message::Text(t) = m else { continue };
             let Ok(msg) = serde_json::from_str::<ServerMsg>(&t) else { continue };
+            if let ServerMsg::Expect { bytes } = msg {
+                wait = silence.max(Duration::from_millis(bytes.min(4 * MAX_SEALED_BYTES as u64) * 1000 / proto::timing::MIN_UPLOAD_BYTES_PER_S));
+                continue;
+            }
             if in_tx.send(msg).await.is_err() { break }
         }
     });

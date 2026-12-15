@@ -53,7 +53,8 @@ impl Gate {
     /// Keeps `conn` under `my_chat`, trusting only `peer_key` for the other side's texts.
     pub(crate) fn link(&mut self, conn: Conn, my_chat: String, peer_key: String) {
         self.state.conns.retain(|l| l.conn.id != conn.id);
-        let my_chat_id = self.agents.list().unwrap_or_default().into_iter().find(|c| c.name == my_chat).map(|c| c.session_id).unwrap_or_default();
+        let my_chat_id = self.agents.list().unwrap_or_default().into_iter().find(|c| c.name == my_chat).map(|c| c.session_id)
+            .or_else(|| self.chat_ids.get(&my_chat).cloned()).unwrap_or_default();
         self.state.conns.push(ConnLink { conn, my_chat, my_chat_id, peer_key, last_at: 0 });
         self.store.set_state(&self.state);
     }

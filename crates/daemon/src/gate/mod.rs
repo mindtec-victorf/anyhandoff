@@ -85,7 +85,8 @@ pub struct Gate {
     /// pkg → local chat chosen when accepting a pairing.
     pub(crate) accepted: HashMap<String, String>,
     /// Texts for a peer whose public key we are still waiting for: email → (conn, text).
-    pub(crate) waiting_say: HashMap<String, Vec<(String, String)>>,
+    pub(crate) waiting_say: HashMap<String, Vec<(String, String, Vec<local::FileBlob>)>>,
+    pub(crate) chat_ids: HashMap<String, String>,
     pub(crate) last_sent: u64,
     pub(crate) arrivals: HashMap<String, Vec<u64>>,
     /// Mailbox package → local chat it goes into as soon as the relay hands it over.
@@ -97,7 +98,7 @@ impl Gate {
         let keys = store.keys();
         let state = store.state();
         let email = store.config().email;
-        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new(), last_sent: 0, arrivals: HashMap::new(), redeliver: HashMap::new() }
+        Gate { store, keys, agents, email, dnd: false, mailbox: 0, state, pubkeys: HashMap::new(), waiting_key: HashMap::new(), origin: HashMap::new(), received: HashMap::new(), order: vec![], accepted: HashMap::new(), waiting_say: HashMap::new(), chat_ids: HashMap::new(), last_sent: 0, arrivals: HashMap::new(), redeliver: HashMap::new() }
     }
 
     pub fn on_local(&mut self, req: LocalReq) -> Vec<Action> {
@@ -109,11 +110,10 @@ impl Gate {
                 self.store.set_state(&self.state);
                 vec![Action::Relay(ClientMsg::SetVisible { visible }), Action::Ui(self.state_event())]
             }
-            LocalReq::Pair { to, summary, message, files, my_chat, new } => {
-                let my_chat = match self.resolve_chat(&my_chat) { Ok(c) => c, Err(e) => return vec![*e] };
-                // a chat already talking to that person keeps using the connection (files need a pairing)
-                match self.open_link(&to, &my_chat).filter(|_| !new && files.is_empty()) {
-                    Some(conn) => self.reuse(conn, my_chat, message),
+            LocalReq::Pair { to, summary, message, files, my_chat, new, my_chat_id } => {
+                let my_chat = match self.chat_by_id(&my_chat_id).map_or_else(|| self.resolve_chat(&my_chat), Ok) { Ok(c) => c, Err(e) => return vec![*e] };
+                match self.open_link(&to, &my_chat, &my_chat_id).filter(|_| !new) {
+                    Some(conn) => self.reuse(conn, my_chat, message, files),
                     None => self.request(to, Kind::Pairing, my_chat, summary, message, files),
                 }
             }
@@ -164,7 +164,7 @@ impl Gate {
                 out
             }
             ServerMsg::Mailbox { items } => self.mailbox_list(items),
-            ServerMsg::Peer { conn, from, text } => self.peer_in(conn, from, &text),
+            ServerMsg::Peer { conn, from, text, files } => self.peer_in(conn, from, &text, files.as_ref()),
             ServerMsg::Ended { conn } => self.ended(conn),
             ServerMsg::Recalled { pkg, ok } => vec![Action::Ui(LocalEvent::Recalled { pkg, ok })],
             ServerMsg::Welcome { email, conns } => self.welcome(email, conns),
@@ -189,7 +189,7 @@ impl Gate {
     /// Links stay on disk: signing in again to the same relay finds them live (`welcome`).
     pub(crate) fn signed_out(&mut self) {
         self.email = None;
-        self.pubkeys.clear(); self.waiting_key.clear(); self.waiting_say.clear(); self.origin.clear();
+        self.pubkeys.clear(); self.waiting_key.clear(); self.waiting_say.clear(); self.origin.clear(); self.chat_ids.clear();
     }
 
     /// A send time for a sealed box: now, or one millisecond after the previous send when the clock has not moved

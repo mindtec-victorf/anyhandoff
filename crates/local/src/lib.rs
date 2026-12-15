@@ -2,6 +2,7 @@
 pub mod claude;
 pub mod discover;
 pub mod prompt;
+pub mod update;
 
 fn yes() -> bool { true }
 
@@ -38,7 +39,7 @@ pub enum LocalReq {
     Accept { pkg: String, chat: String },
     SendLoose { to: String, message: String, files: Vec<String> },
     /// `new`: open another connection even when this chat already talks to `to` (else the open one is used).
-    Pair { to: String, summary: String, message: String, files: Vec<String>, my_chat: String, #[serde(default)] new: bool },
+    Pair { to: String, summary: String, message: String, files: Vec<String>, my_chat: String, #[serde(default)] new: bool, #[serde(default)] my_chat_id: String },
     ToMailbox { pkg: String },
     Discard { pkg: String },
     FetchMailbox,

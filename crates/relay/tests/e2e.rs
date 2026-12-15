@@ -45,7 +45,7 @@ async fn login(base: &str, mail: &Capture, email: &str, keys: &KeyPair) -> clien
 /// Next message that `pick` accepts, skipping the rest; fails after 10 s (a 17 MiB package in a
 /// debug build on a busy machine takes more than 2).
 async fn wait<R>(s: &mut client::Session, mut pick: impl FnMut(&ServerMsg) -> Option<R>) -> R {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop { let m = s.rx.recv().await.expect("session closed"); if let Some(r) = pick(&m) { return r; } }
     }).await.expect("timed out")
 }
@@ -77,7 +77,7 @@ async fn alice_pairs_with_bob_and_they_chat() {
     assert_eq!((conn.a_chat.as_str(), conn.b_chat.as_str()), ("Docs FA", "Telas do FA"));
 
     let vpub = pubkey_of(&mut c, "v@m.com").await;
-    v.tx.send(ClientMsg::Peer { conn: conn.id.clone(), text: seal(&vk, &cpub, &format!("peer:{}", conn.id), 2, "Botão fixo?".as_bytes()).unwrap() }).await.unwrap();
+    v.tx.send(ClientMsg::Peer { conn: conn.id.clone(), text: seal(&vk, &cpub, &format!("peer:{}", conn.id), 2, "Botão fixo?".as_bytes()).unwrap(), files: None }).await.unwrap();
     let text = wait(&mut c, |m| match m { ServerMsg::Peer { text, .. } => Some(text.clone()), _ => None }).await;
     let opened = open(&ck, &text, &format!("peer:{}", conn.id)).unwrap();
     assert_eq!((opened.data.as_slice(), opened.from), ("Botão fixo?".as_bytes(), vk.public_b64()));
@@ -123,9 +123,9 @@ async fn a_17_mib_package_is_delivered() {
 }
 
 #[tokio::test]
-async fn a_21_mib_package_gets_too_large_and_the_session_survives() {
+async fn a_package_over_the_limit_gets_too_large_and_the_session_survives() {
     let (base, mail) = relay_with(T_BIG).await;
-    let (mut v, _c) = send_loose(&base, &mail, 21 * 1024 * 1024).await;
+    let (mut v, _c) = send_loose(&base, &mail, proto::timing::MAX_SEALED_BYTES + 1024 * 1024).await;
     wait(&mut v, |m| matches!(m, ServerMsg::Error { code } if code == "too_large").then_some(())).await;
     v.tx.send(ClientMsg::PubkeyOf { email: "c@m.com".into() }).await.unwrap();
     wait(&mut v, |m| matches!(m, ServerMsg::Pubkey { .. }).then_some(())).await;

@@ -40,7 +40,7 @@ pub fn pairing_line(s: &PairState) -> String {
         PairState::Failed { reason, in_mailbox } => {
             let r = match reason {
                 FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe",
-                FailReason::NotShown => "o pedido não chegou à tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "limite de 3 conexões",
+                FailReason::NotShown => "o pedido não chegou à tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "limite de 5 conexões",
                 FailReason::Cancelled => "o admin cancelou o pedido",
             };
             if *in_mailbox { format!("{r} (ficou na caixa postal)") } else { r.into() }
@@ -48,7 +48,7 @@ pub fn pairing_line(s: &PairState) -> String {
     }
 }
 
-const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | doctor | dnd on|off | pause on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>\n      handoff ping <conn>";
+const USAGE: &str = "uso: handoff login <email> | watch | status | prompt | doctor | update | dnd on|off | pause on|off\n      handoff say <conn> <texto>\n      handoff pair <email> <resumo> <mensagem> --chat <meu chat> [--file <caminho>]... [--nova]\n      handoff take [--from <email>]\n      handoff end <conn>\n      handoff ping <conn>";
 
 /// The chat-side commands, as the daemon request they become.
 pub fn request(a: &[&str]) -> Result<LocalReq, String> {
@@ -70,7 +70,7 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
                     other => return Err(format!("argumento inesperado: {other}\n{USAGE}")),
                 }
             }
-            Ok(LocalReq::Pair { to: to.into(), summary: summary.into(), message: message.into(), my_chat: my_chat.ok_or("falta --chat '<nome deste chat>'")?, files, new })
+            Ok(LocalReq::Pair { to: to.into(), summary: summary.into(), message: message.into(), my_chat: my_chat.ok_or("falta --chat '<nome deste chat>'")?, files, new, my_chat_id: String::new() })
         }
         ["take", ..] => Ok(LocalReq::Take { from: flag("--from"), my_chat: String::new() }),
         ["end", conn] => Ok(LocalReq::End { conn: conn.to_string() }),
@@ -119,7 +119,8 @@ pub fn chat_line(conn: &str, ev: Option<&LocalEvent>) -> Result<String, String> 
 }
 
 /// Sends a chat-side request and prints the daemon's answer.
-async fn run(req: LocalReq) -> anyhow::Result<()> {
+async fn run(mut req: LocalReq) -> anyhow::Result<()> {
+    if let LocalReq::Pair { my_chat_id, .. } = &mut req { *my_chat_id = std::env::var("CLAUDE_CODE_SESSION_ID").unwrap_or_default(); }
     let pair = matches!(req, LocalReq::Pair { .. });
     let mut ws = open().await?;
     send(&mut ws, &req).await?;
@@ -156,6 +157,17 @@ fn home() -> std::path::PathBuf { std::env::var_os("HOME").or_else(|| std::env::
 
 /// The Handoff folder: `HANDOFF_DIR`, else `<home>/.handoff`.
 fn handoff_dir() -> std::path::PathBuf { std::env::var_os("HANDOFF_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| home().join(".handoff")) }
+
+/// Starts the update in its own PowerShell window and returns, since the installer replaces this program too.
+/// Fails off Windows, or when this PC's relay is unknown or not a plain address.
+fn update() -> anyhow::Result<()> {
+    if !cfg!(windows) { anyhow::bail!("no WSL/Linux, atualize com scripts/install-wsl.sh a partir do repositório.") }
+    let relay = local::update::relay_url().ok_or_else(|| anyhow::anyhow!("não sei qual é o relay deste PC (falta HANDOFF_RELAY)."))?;
+    let cmd = local::update::update_command(&relay).ok_or_else(|| anyhow::anyhow!("endereço do relay inválido: {relay}"))?;
+    std::process::Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &cmd]).spawn()?;
+    println!("Atualização iniciada: o Handoff fecha, baixa a versão oficial mais nova e abre de novo.");
+    Ok(())
+}
 
 async fn open() -> anyhow::Result<Ws> {
     let secret = std::fs::read_to_string(handoff_dir().join("local.secret"))
@@ -289,6 +301,7 @@ async fn main() {
         ["watch"] => watch().await,
         ["status"] => status().await,
         ["prompt"] => prompt().await,
+        ["update"] => update(),
         ["doctor"] => std::process::exit(if doctor::run().await { 0 } else { 1 }),
         ["dnd", on @ ("on" | "off")] => async {
             let mut ws = open().await?;
@@ -338,7 +351,7 @@ mod tests {
     #[test]
     fn pair_needs_chat_and_takes_files() {
         assert_eq!(req(&["pair", "c@m.com", "Resumo", "Oi", "--chat", "Docs FA", "--file", "/a.png", "--file", "/b.pdf"]),
-            Ok(LocalReq::Pair { to: "c@m.com".into(), summary: "Resumo".into(), message: "Oi".into(), my_chat: "Docs FA".into(), files: vec!["/a.png".into(), "/b.pdf".into()], new: false }));
+            Ok(LocalReq::Pair { to: "c@m.com".into(), summary: "Resumo".into(), message: "Oi".into(), my_chat: "Docs FA".into(), files: vec!["/a.png".into(), "/b.pdf".into()], new: false, my_chat_id: String::new() }));
         assert!(req(&["pair", "c@m.com", "Resumo", "Oi"]).unwrap_err().contains("--chat"));
     }
 

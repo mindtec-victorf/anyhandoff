@@ -13,7 +13,7 @@ impl Hub {
             out.push(Out::Close(old));
             out.extend(self.drop_session(now, old));
         }
-        self.sessions.insert(sid, Sess { email: email.into(), hello: false, last_seen: now, ip: None });
+        self.sessions.insert(sid, Sess { email: email.into(), hello: false, last_seen: now, ip: None, busy_until: 0 });
         self.by_email.insert(email.into(), sid);
         out
     }
@@ -35,20 +35,20 @@ impl Hub {
 
     pub fn disconnect(&mut self, now: u64, sid: SessionId) -> Vec<Out> { self.clock = now; self.drop_session(now, sid) }
 
-    /// Sessions silent for longer than `offline_ms` are dropped.
+    /// Sessions silent for longer than `offline_ms`, with no announced upload under way, are dropped.
     pub fn tick(&mut self, now: u64) -> Vec<Out> {
         self.clock = now;
         // deadlines first: a pairing that ran out of time says so before its sessions go stale
         let mut out = self.pairing_tick(now);
         let stale: Vec<SessionId> = self.sessions.iter()
-            .filter(|(_, s)| now.saturating_sub(s.last_seen) > self.t.offline_ms).map(|(sid, _)| *sid).collect();
+            .filter(|(_, s)| !s.alive(now, self.t.offline_ms)).map(|(sid, _)| *sid).collect();
         for sid in stale { out.push(Out::Close(sid)); out.extend(self.drop_session(now, sid)); }
         out
     }
 
     pub fn is_online(&self, email: &str, now: u64) -> bool {
         self.session_of(email).and_then(|sid| self.sessions.get(&sid))
-            .is_some_and(|s| now.saturating_sub(s.last_seen) <= self.t.offline_ms)
+            .is_some_and(|s| s.alive(now, self.t.offline_ms))
     }
 
     pub fn status_of(&self, email: &str) -> Option<Status> {
@@ -175,5 +175,21 @@ mod tests {
         join(&mut h, 1, "v@a.com", 0);
         for i in 0..25 { join(&mut h, 100 + i, &format!("p{i:02}@a.com"), 0); }
         assert_eq!(dir(&mut h, 1).len(), 20);
+    }
+
+    #[test]
+    fn an_announced_upload_keeps_the_session_alive_without_heartbeats() {
+        let mut h = hub(); join(&mut h, 1, "v@m.com", 0);
+        h.handle(0, SessionId(1), ClientMsg::Expect { bytes: 10 * proto::timing::MIN_UPLOAD_BYTES_PER_S });
+        assert!(h.tick(9_000).is_empty(), "10 s of upload announced");
+        assert!(h.tick(10_001).contains(&Out::Close(SessionId(1))));
+    }
+
+    #[test]
+    fn an_expect_beyond_the_largest_message_is_capped() {
+        let mut h = hub(); join(&mut h, 1, "v@m.com", 0);
+        h.handle(0, SessionId(1), ClientMsg::Expect { bytes: u64::MAX });
+        let cap = 2 * proto::timing::MAX_SEALED_BYTES as u64 * 1000 / proto::timing::MIN_UPLOAD_BYTES_PER_S;
+        assert!(h.tick(cap + 1).contains(&Out::Close(SessionId(1))));
     }
 }
