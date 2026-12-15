@@ -44,9 +44,10 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           foreach ($f in "relay", "handoffd", "handoff", "handoff-mcp") { Copy-Item "target/release/$f.exe" dist/ }
           Copy-Item tray/target/release/handoff-tray.exe dist/
+          Set-Content -Path dist/version -Value $env:TAG -NoNewline
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -ne 0) {
             gh release create $env:TAG --target $env:GITHUB_SHA --title "Handoff $env:TAG" `
-              --notes "Programas do Handoff para Windows. Não baixe à mão: num PowerShell, rode o convite do seu relay (irm <relay>/install | iex), que baixa estes cinco."
+              --notes "Programas do Handoff para Windows. Não baixe à mão: num PowerShell, rode o convite do seu relay (irm <relay>/install | iex), que baixa estes cinco. O arquivo version diz qual é esta versão para o handoff update."
           }
-          gh release upload $env:TAG (Get-ChildItem dist/*.exe).FullName --clobber
+          gh release upload $env:TAG (Get-ChildItem dist/*.exe).FullName dist/version --clobber

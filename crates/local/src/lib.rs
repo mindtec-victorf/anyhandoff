@@ -2,6 +2,7 @@
 pub mod claude;
 pub mod discover;
 pub mod prompt;
+pub mod update;
 
 fn yes() -> bool { true }
 

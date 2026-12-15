@@ -133,7 +133,7 @@ impl AppState {
 async fn install(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let host = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok());
     match crate::install::installer_base(st.public.as_deref(), host) {
-        Some(base) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], crate::install::install_script(&base)).into_response(),
+        Some(base) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], crate::install::install_script(&base, &st.releases)).into_response(),
         None => StatusCode::BAD_REQUEST.into_response(),
     }
 }
@@ -299,6 +299,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(ws))
         .route("/install", get(install))
         .route("/info", get(|State(s): State<AppState>| async move { Json(s.info()) }))
+        .route("/version", get(|State(s): State<AppState>| async move { axum::response::Redirect::temporary(&format!("{}/version", s.releases)) }))
         .route("/download/{name}", get(download))
         .route("/", get(home))
         .route("/orb.png", get(|| async { ([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, "public, max-age=86400")], crate::auth::ORB_PNG) }))

@@ -70,7 +70,16 @@
     if ($sac -eq 2) { Linha AVISO "controle inteligente" "em avaliação: hoje não bloqueia. Se o Windows ligá-lo sozinho, o Handoff deixa de abrir e é preciso desativá-lo." }
     else { Linha OK "controle inteligente" "desligado" }
 
-    $running = { Get-Process handoff-tray, handoffd, handoff-mcp, relay -ErrorAction SilentlyContinue }
+    $atualizar = $env:HANDOFF_UPDATE -eq "1"
+    $src = if ($atualizar) { "{{RELEASES}}" } else { "$relay/download" }
+    $versao = if ($atualizar) { try { (Invoke-WebRequest -UseBasicParsing "{{RELEASES}}/version").Content.Trim() } catch { "" } } else { "" }
+    $minha = Join-Path $dir "version"
+    if ($versao -and (Test-Path $minha) -and ((Get-Content $minha -Raw).Trim() -eq $versao)) {
+      Linha OK programas "o Handoff já está na versão mais nova ($versao)"
+      Fim
+      return
+    }
+    $running = { Get-Process handoff-tray, handoffd, handoff-mcp, handoff, relay -ErrorAction SilentlyContinue }
     & $running | Stop-Process -Force -ErrorAction SilentlyContinue
     for ($i = 0; $i -lt 20 -and (& $running); $i++) { Start-Sleep -Milliseconds 250 }
     if (& $running) {
@@ -80,7 +89,7 @@
     }
     New-Item -ItemType Directory -Force $dir | Out-Null
     foreach ($f in "handoffd.exe", "handoff.exe", "handoff-mcp.exe", "handoff-tray.exe", "relay.exe") {
-      Invoke-WebRequest -UseBasicParsing "$relay/download/$f" -OutFile (Join-Path $dir $f)
+      Invoke-WebRequest -UseBasicParsing "$src/$f" -OutFile (Join-Path $dir $f)
     }
     $probe = Join-Path $dir "handoff.exe"
     try {
@@ -98,6 +107,7 @@
       Fim
       return
     }
+    if ($versao) { Set-Content -Path $minha -Value $versao -NoNewline }
     Linha FEITO programas "5 programas em $dir"
 
     $claude = Join-Path $env:USERPROFILE ".local\bin\claude.exe"

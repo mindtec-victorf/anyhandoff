@@ -114,7 +114,7 @@ impl Gate {
     }
 
     /// A text, with any `files` sealed alongside it, from the other side of `conn`. Files that do not open under
-    /// this connection from the same key as the text refuse it all with `unreadable_package`; files that reach the
+    /// this connection from the same key and at the same time as the text, or hold more than `MAX_FILE_BYTES`, refuse it all with `unreadable_package`; files that reach the
     /// chat are written to the inbox and listed under the text. Dropped when it does not open under this connection, is older than or
     /// as old as the last one taken, or is one too many for the minute (`PEER_PER_MINUTE`); refused with
     /// `peer_key_mismatch:<conn>` when sealed by a key other than the one the link trusts (a link trusting none
@@ -130,9 +130,9 @@ impl Gate {
         if o.at_ms <= link.last_at { return vec![] }
         let files: Vec<FileBlob> = match files {
             None => vec![],
-            Some(f) => match open(&self.keys, f, &files_ctx(&conn)).ok().filter(|f| f.from == o.from).and_then(|f| serde_json::from_slice(&f.data).ok()) {
-                Some(f) => f,
-                None => return vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })],
+            Some(f) => match open(&self.keys, f, &files_ctx(&conn)).ok().filter(|f| f.from == o.from && f.at_ms == o.at_ms).and_then(|f| serde_json::from_slice::<Vec<FileBlob>>(&f.data).ok()) {
+                Some(f) if f.iter().map(|b| b.data_b64.len() / 4 * 3).sum::<usize>() <= proto::timing::MAX_FILE_BYTES => f,
+                _ => return vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })],
             },
         };
         let now = super::now_ms();
@@ -330,13 +330,16 @@ mod tests {
     }
 
     #[test]
-    fn files_sealed_by_another_key_refuse_the_text() {
+    fn files_sealed_by_another_key_or_message_refuse_the_text() {
         let (_d, mut g, peer) = linked();
         let me = g.keys.public_b64();
         let text = seal(&peer, &me, "peer:k1", 9, b"segue").unwrap();
         let other = seal(&KeyPair::generate(), &me, "peer:k1:files", 9, b"[]").unwrap();
-        let got = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text, files: Some(other) });
+        let got = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: text.clone(), files: Some(other) });
         assert_eq!(got, vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })]);
+        let earlier = seal(&peer, &me, "peer:k1:files", 8, b"[]").unwrap();
+        let got = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text, files: Some(earlier) });
+        assert_eq!(got, vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })], "files from another message");
     }
 
     #[test]
