@@ -40,7 +40,7 @@ pub fn pairing_line(s: &PairState) -> String {
         PairState::Failed { reason, in_mailbox } => {
             let r = match reason {
                 FailReason::Offline => "está offline", FailReason::Busy => "está ocupado", FailReason::Dnd => "está em não perturbe",
-                FailReason::NotShown => "o pedido não chegou à tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "limite de 3 conexões",
+                FailReason::NotShown => "o pedido não chegou à tela", FailReason::NoAnswer => "não respondeu", FailReason::Limit => "limite de 5 conexões",
                 FailReason::Cancelled => "o admin cancelou o pedido",
             };
             if *in_mailbox { format!("{r} (ficou na caixa postal)") } else { r.into() }
@@ -70,7 +70,7 @@ pub fn request(a: &[&str]) -> Result<LocalReq, String> {
                     other => return Err(format!("argumento inesperado: {other}\n{USAGE}")),
                 }
             }
-            Ok(LocalReq::Pair { to: to.into(), summary: summary.into(), message: message.into(), my_chat: my_chat.ok_or("falta --chat '<nome deste chat>'")?, files, new })
+            Ok(LocalReq::Pair { to: to.into(), summary: summary.into(), message: message.into(), my_chat: my_chat.ok_or("falta --chat '<nome deste chat>'")?, files, new, my_chat_id: String::new() })
         }
         ["take", ..] => Ok(LocalReq::Take { from: flag("--from"), my_chat: String::new() }),
         ["end", conn] => Ok(LocalReq::End { conn: conn.to_string() }),
@@ -119,7 +119,8 @@ pub fn chat_line(conn: &str, ev: Option<&LocalEvent>) -> Result<String, String> 
 }
 
 /// Sends a chat-side request and prints the daemon's answer.
-async fn run(req: LocalReq) -> anyhow::Result<()> {
+async fn run(mut req: LocalReq) -> anyhow::Result<()> {
+    if let LocalReq::Pair { my_chat_id, .. } = &mut req { *my_chat_id = std::env::var("CLAUDE_CODE_SESSION_ID").unwrap_or_default(); }
     let pair = matches!(req, LocalReq::Pair { .. });
     let mut ws = open().await?;
     send(&mut ws, &req).await?;
@@ -338,7 +339,7 @@ mod tests {
     #[test]
     fn pair_needs_chat_and_takes_files() {
         assert_eq!(req(&["pair", "c@m.com", "Resumo", "Oi", "--chat", "Docs FA", "--file", "/a.png", "--file", "/b.pdf"]),
-            Ok(LocalReq::Pair { to: "c@m.com".into(), summary: "Resumo".into(), message: "Oi".into(), my_chat: "Docs FA".into(), files: vec!["/a.png".into(), "/b.pdf".into()], new: false }));
+            Ok(LocalReq::Pair { to: "c@m.com".into(), summary: "Resumo".into(), message: "Oi".into(), my_chat: "Docs FA".into(), files: vec!["/a.png".into(), "/b.pdf".into()], new: false, my_chat_id: String::new() }));
         assert!(req(&["pair", "c@m.com", "Resumo", "Oi"]).unwrap_err().contains("--chat"));
     }
 

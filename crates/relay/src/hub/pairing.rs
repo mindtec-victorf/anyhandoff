@@ -1,5 +1,5 @@
 //! The pairing judge: 10 s to reach the screen, then 2 min (+2 s grace) to accept. The relay's clock decides.
-//! A request that does not pair (except over the 3-connection limit) waits in the target's mailbox.
+//! A request that does not pair (except over the connection limit) waits in the target's mailbox.
 use proto::msg::{Conn, FailReason, PairState, ServerMsg, Stage, Status};
 use proto::timing::MAX_CONNS;
 
@@ -30,7 +30,8 @@ impl Hub {
 
     pub(crate) fn start_pairing(&mut self, now: u64, sid: SessionId, p: Package) -> Vec<Out> {
         self.emit("pedido", &p.from, Some(&p.to), 0);
-        if self.store.conns_of(&p.from).len() >= MAX_CONNS { return self.fail(now, p, FailReason::Limit, false); }
+        let linked = self.store.conns_of(&p.from).iter().any(|c| (c.a == p.from && c.a_chat == p.from_chat && c.b == p.to) || (c.b == p.from && c.b_chat == p.from_chat && c.a == p.to));
+        if !linked && self.store.conns_of(&p.from).len() >= MAX_CONNS { return self.fail(now, p, FailReason::Limit, false); }
         if !self.is_online(&p.to, now) { return self.fail(now, p, FailReason::Offline, false); }
         if self.status_of(&p.to) == Some(Status::Dnd) {
             if !self.mailbox_has_room(&p) { return vec![err(sid, "mailbox_full")]; }
@@ -67,13 +68,11 @@ impl Hub {
             let deadline = pd.on_screen_at.unwrap_or(now) + self.t.decide_ms + self.t.grace_ms;
             let pd = self.pending.remove(pkg).unwrap();
             if now > deadline { return self.fail(now, pd.p, FailReason::NoAnswer, true); }
-            if self.store.conns_of(email).len() >= MAX_CONNS || self.store.conns_of(&pd.p.from).len() >= MAX_CONNS {
-                return self.fail(now, pd.p, FailReason::Limit, true);
-            }
+            if self.over_limit(&pd.p.from, &pd.p.from_chat, email, &chat) { return self.fail(now, pd.p, FailReason::Limit, true); }
             return self.link(pkg, &pd.p.from, &pd.p.from_chat, email, chat);
         }
         if let Some((from, from_chat, to)) = self.opened.get(pkg).cloned().filter(|(_, _, to)| to == email) {
-            if self.store.conns_of(&to).len() >= MAX_CONNS || self.store.conns_of(&from).len() >= MAX_CONNS {
+            if self.over_limit(&from, &from_chat, &to, &chat) {
                 return vec![Out::To(sid, pairing(pkg, PairState::Failed { reason: FailReason::Limit, in_mailbox: false }))];
             }
             self.opened.remove(pkg);
@@ -82,9 +81,23 @@ impl Hub {
         vec![err(sid, "no_such_pairing")]
     }
 
+    /// The connection already linking chat `a_chat` of `a` with chat `b_chat` of `b`, in either direction.
+    fn same_pair(&self, a: &str, a_chat: &str, b: &str, b_chat: &str) -> Option<Conn> {
+        self.store.conns_of(a).into_iter().find(|c| (c.a == a && c.a_chat == a_chat && c.b == b && c.b_chat == b_chat) || (c.a == b && c.a_chat == b_chat && c.b == a && c.b_chat == a_chat))
+    }
+
+    /// Whether linking these two chats needs a new connection that either side has no room for.
+    fn over_limit(&self, a: &str, a_chat: &str, b: &str, b_chat: &str) -> bool {
+        self.same_pair(a, a_chat, b, b_chat).is_none() && (self.store.conns_of(a).len() >= MAX_CONNS || self.store.conns_of(b).len() >= MAX_CONNS)
+    }
+
+    /// Pairs both sides on the connection that already links these two chats, or on a new one.
     fn link(&mut self, pkg: &str, a: &str, a_chat: &str, b: &str, b_chat: String) -> Vec<Out> {
-        let conn = Conn { id: uuid::Uuid::new_v4().to_string(), a: a.into(), a_chat: a_chat.into(), b: b.into(), b_chat };
-        self.store.put_conn(&conn);
+        let conn = self.same_pair(a, a_chat, b, &b_chat).unwrap_or_else(|| {
+            let c = Conn { id: uuid::Uuid::new_v4().to_string(), a: a.into(), a_chat: a_chat.into(), b: b.into(), b_chat };
+            self.store.put_conn(&c);
+            c
+        });
         self.emit("aceite", b, Some(a), 0);
         self.to_all(&[a, b], pairing(pkg, PairState::Paired { conn }))
     }
@@ -175,7 +188,7 @@ mod tests {
     fn failed(reason: FailReason, in_mailbox: bool) -> ServerMsg { ServerMsg::Pairing { pkg: "p1".into(), state: PairState::Failed { reason, in_mailbox } } }
     fn both_got(out: &[Out], m: &ServerMsg) -> bool { to_session(out, V).contains(&m) && to_session(out, C).contains(&m) }
     fn fill_conns(h: &mut Hub, email: &str) {
-        for i in 0..3 { h.store.put_conn(&Conn { id: format!("{email}{i}"), a: email.into(), a_chat: "x".into(), b: format!("z{i}@m.com"), b_chat: "y".into() }); }
+        for i in 0..proto::timing::MAX_CONNS { h.store.put_conn(&Conn { id: format!("{email}{i}"), a: email.into(), a_chat: "x".into(), b: format!("z{i}@m.com"), b_chat: "y".into() }); }
     }
 
     #[test]
@@ -296,14 +309,14 @@ mod tests {
     #[test]
     fn sender_limit_is_rechecked_at_accept() {
         let mut h = two();
-        for i in 0..2 { h.store.put_conn(&Conn { id: format!("k{i}"), a: "v@m.com".into(), a_chat: "x".into(), b: format!("z{i}@m.com"), b_chat: "y".into() }); }
+        for i in 0..proto::timing::MAX_CONNS - 1 { h.store.put_conn(&Conn { id: format!("k{i}"), a: "v@m.com".into(), a_chat: "x".into(), b: format!("z{i}@m.com"), b_chat: "y".into() }); }
         join(&mut h, 3, "d@m.com", 0);
         ask(&mut h, "p1", 0);
         h.handle(0, SessionId(V), ClientMsg::Send { pkg: "p2".into(), to: "d@m.com".into(), kind: Kind::Pairing, from_chat: "x".into(), summary: Sealed("s".into()), body: Sealed("b".into()) });
         accept(&mut h, 10);
         let out = h.handle(20, SessionId(3), ClientMsg::Accept { pkg: "p2".into(), chat: "c".into() });
         assert!(to_session(&out, V).contains(&&ServerMsg::Pairing { pkg: "p2".into(), state: PairState::Failed { reason: FailReason::Limit, in_mailbox: false } }));
-        assert_eq!(h.store.conns_of("v@m.com").len(), 3);
+        assert_eq!(h.store.conns_of("v@m.com").len(), proto::timing::MAX_CONNS);
     }
 
     #[test]
@@ -314,5 +327,17 @@ mod tests {
         assert_eq!(out, vec![Out::To(SessionId(3), ServerMsg::Error { code: "dup_pkg".into() })]);
         on_screen(&mut h, 10);
         assert!(matches!(to_session(&accept(&mut h, 20), V)[..], [ServerMsg::Pairing { state: PairState::Paired { .. }, .. }]));
+    }
+
+    #[test]
+    fn pairing_chats_already_linked_reuses_their_connection() {
+        let mut h = two();
+        h.store.put_conn(&Conn { id: "k0".into(), a: "c@m.com".into(), a_chat: "Telas do FA".into(), b: "v@m.com".into(), b_chat: "Docs FA".into() });
+        fill_conns(&mut h, "v@m.com");
+        ask(&mut h, "p1", 0); on_screen(&mut h, 100);
+        let out = accept(&mut h, 200);
+        let [ServerMsg::Pairing { state: PairState::Paired { conn }, .. }] = &to_session(&out, V)[..] else { panic!("{out:?}") };
+        assert_eq!(conn.id, "k0", "the existing link, even at the limit");
+        assert_eq!(h.store.conns_of("c@m.com").len(), 1);
     }
 }

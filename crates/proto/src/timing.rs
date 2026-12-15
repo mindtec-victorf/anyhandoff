@@ -6,8 +6,10 @@ impl Default for Timings {
     fn default() -> Self { Self { ceil_ms: 10_000, decide_ms: 120_000, grace_ms: 2_000, heartbeat_ms: 3_000, offline_ms: 6_000 } }
 }
 
-pub const MAX_CONNS: usize = 3;
-pub const MAX_SEALED_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_CONNS: usize = 5;
+pub const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
+pub const MAX_SEALED_BYTES: usize = MAX_FILE_BYTES * 16 / 9 + 4 * 1024 * 1024;
+pub const MIN_UPLOAD_BYTES_PER_S: u64 = 256 * 1024;
 
 #[cfg(test)]
 mod tests {

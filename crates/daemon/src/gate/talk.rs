@@ -1,12 +1,12 @@
 //! Text between linked chats, a closed chat answering "unavailable", ending, and reconciling on Welcome.
 use std::collections::HashSet;
 
-use local::{LocalEvent, PackageBody};
+use local::{FileBlob, LocalEvent, PackageBody};
 use proto::msg::{ClientMsg, Conn};
 use proto::seal::{Sealed, open, seal};
 
 use super::{Action, Gate};
-use crate::paths::sender_name;
+use crate::paths::{sender_name, write_package};
 
 pub(crate) const PARKED: &str = "conexão ";
 /// The probe a `ping` sends through a connection, and the two answers the other side's daemon gives; none reaches a chat.
@@ -15,20 +15,35 @@ const PROBE_OPEN: &str = "⚠ [Handoff] sonda: chat aberto";
 const PROBE_CLOSED: &str = "⚠ [Handoff] sonda: chat fechado";
 const LIST_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The sealing context of the files sent with a text on connection `conn`.
+fn files_ctx(conn: &str) -> String { format!("{}:files", super::peer_ctx(conn)) }
+
 impl Gate {
     fn link_of(&self, conn: &str) -> Option<crate::store::ConnLink> { self.state.conns.iter().find(|l| l.conn.id == conn).cloned() }
 
-    /// The connection `my_chat` already has with `to`, if any.
-    pub(crate) fn open_link(&self, to: &str, my_chat: &str) -> Option<String> {
-        let to = proto::email::normalize_email(to)?;
-        self.state.conns.iter().find(|l| l.my_chat == my_chat && *self.peer_of(&l.conn).0 == to).map(|l| l.conn.id.clone())
+    /// The current name of the open chat with session id `id`, remembering the id for that name.
+    /// `None` when `id` is empty, the listing fails or no open chat has it.
+    pub(crate) fn chat_by_id(&mut self, id: &str) -> Option<String> {
+        if id.is_empty() { return None }
+        let name = self.agents.list()?.into_iter().find(|c| c.session_id == id)?.name;
+        self.chat_ids.insert(name.clone(), id.into());
+        Some(name)
     }
 
-    /// A pairing request to someone this chat already talks to: the message goes through the open
-    /// connection, and the chat learns why (and how to ask for a new one).
-    pub(crate) fn reuse(&mut self, conn: String, my_chat: String, message: String) -> Vec<Action> {
+    /// The connection this chat already has with `to`, if any: the chat is known by its session id
+    /// `my_chat_id` when given and the link has one, else by its name `my_chat`.
+    pub(crate) fn open_link(&self, to: &str, my_chat: &str, my_chat_id: &str) -> Option<String> {
+        let to = proto::email::normalize_email(to)?;
+        let mine = |l: &&crate::store::ConnLink| if !my_chat_id.is_empty() && !l.my_chat_id.is_empty() { l.my_chat_id == my_chat_id } else { l.my_chat == my_chat };
+        self.state.conns.iter().filter(mine).find(|l| *self.peer_of(&l.conn).0 == to).map(|l| l.conn.id.clone())
+    }
+
+    /// A pairing request to someone this chat already talks to: the message and `files` go through
+    /// the open connection, and the chat learns why (and how to ask for a new one).
+    pub(crate) fn reuse(&mut self, conn: String, my_chat: String, message: String, files: Vec<String>) -> Vec<Action> {
+        let blobs = match Self::read_files(&files, message.len()) { Ok(b) => b, Err(e) => return e };
         let peer = self.link_of(&conn).map(|l| self.peer_of(&l.conn));
-        let mut out = self.say(conn.clone(), message);
+        let mut out = self.say_files(conn.clone(), message, blobs);
         out.push(Action::Ui(LocalEvent::Reused { conn: conn.clone() }));
         if let Some((email, chat)) = peer {
             out.push(Action::Deliver { pkg: None, sender: "Handoff".into(), chat: my_chat, text: format!("Você já está conectado com {email} ({chat}): a mensagem foi pela conexão {conn}. Para abrir outra, peça de novo com --nova.{}", super::AUTO_FOOTER) });
@@ -36,7 +51,7 @@ impl Gate {
         out
     }
 
-    fn peer_of(&self, c: &Conn) -> (String, String) {
+    pub(crate) fn peer_of(&self, c: &Conn) -> (String, String) {
         let me = self.email.clone().unwrap_or_default();
         if c.a == me { (c.b.clone(), c.b_chat.clone()) } else { (c.a.clone(), c.a_chat.clone()) }
     }
@@ -57,30 +72,34 @@ impl Gate {
     /// Seals for the peer under the connection's context and sends, to the key the link trusts, or, for a link
     /// that trusts none yet, to the key the relay gives for the peer (asked for first when unknown). The relay's
     /// `Pong` tells the app whether the text went.
-    pub(crate) fn say(&mut self, conn: String, text: String) -> Vec<Action> {
+    pub(crate) fn say(&mut self, conn: String, text: String) -> Vec<Action> { self.say_files(conn, text, vec![]) }
+
+    /// As `say`, with `files` sealed apart under the context `peer:<conn>:files` as a JSON list of blobs.
+    pub(crate) fn say_files(&mut self, conn: String, text: String, files: Vec<FileBlob>) -> Vec<Action> {
         let Some(link) = self.link_of(&conn) else { return vec![Action::Ui(LocalEvent::Error { code: "no_such_conn".into() })] };
         let (peer, _) = self.peer_of(&link.conn);
         let pinned = (!link.peer_key.is_empty()).then(|| link.peer_key.clone());
         let Some(k) = pinned.or_else(|| self.pubkeys.get(&peer).cloned()) else {
             let first = !self.waiting_say.contains_key(&peer);
-            self.waiting_say.entry(peer.clone()).or_default().push((conn, text));
+            self.waiting_say.entry(peer.clone()).or_default().push((conn, text, files));
             return if first { vec![Action::Relay(ClientMsg::PubkeyOf { email: peer })] } else { vec![] };
         };
         let at = self.stamp();
-        match seal(&self.keys, &k, &super::peer_ctx(&conn), at, text.as_bytes()) {
-            Ok(text) => vec![Action::Relay(ClientMsg::Peer { conn, text })],
-            Err(_) => vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })],
+        let sealed_files = if files.is_empty() { Ok(None) } else { seal(&self.keys, &k, &files_ctx(&conn), at, &serde_json::to_vec(&files).expect("files json")).map(Some) };
+        match (seal(&self.keys, &k, &super::peer_ctx(&conn), at, text.as_bytes()), sealed_files) {
+            (Ok(text), Ok(files)) => vec![Action::Relay(ClientMsg::Peer { conn, text, files })],
+            _ => vec![Action::Ui(LocalEvent::Error { code: "bad_recipient_key".into() })],
         }
     }
 
-    /// Asks the relay to file `text` from `conn` in this account's own mailbox: a loose package with
-    /// no files, summary `conexão <conn>: ` plus the first 80 characters of `text`, summary and body sealed
+    /// Asks the relay to file `text` and `files` from `conn` in this account's own mailbox: a loose package with
+    /// summary `conexão <conn>: ` plus the first 80 characters of `text`, summary and body sealed
     /// with this account's own key. Returns no action when sealing fails.
-    fn park(&mut self, conn: String, text: &str) -> Vec<Action> {
+    fn park(&mut self, conn: String, text: &str, files: Vec<FileBlob>) -> Vec<Action> {
         let mine = self.keys.public_b64();
         let pkg = uuid::Uuid::new_v4().to_string();
         let summary = format!("{PARKED}{conn}: {}", text.chars().take(80).collect::<String>());
-        let body = serde_json::to_vec(&PackageBody { message: text.into(), files: vec![] }).unwrap_or_default();
+        let body = serde_json::to_vec(&PackageBody { message: text.into(), files }).unwrap_or_default();
         let at = self.stamp();
         let sealed = (seal(&self.keys, &mine, &super::pkg_ctx(&pkg, "summary"), at, summary.as_bytes()), seal(&self.keys, &mine, &super::pkg_ctx(&pkg, "body"), at, &body));
         match sealed {
@@ -94,12 +113,14 @@ impl Gate {
         }
     }
 
-    /// A text from the other side of `conn`. Dropped when it does not open under this connection, is older than or
+    /// A text, with any `files` sealed alongside it, from the other side of `conn`. Files that do not open under
+    /// this connection from the same key as the text refuse it all with `unreadable_package`; files that reach the
+    /// chat are written to the inbox and listed under the text. Dropped when it does not open under this connection, is older than or
     /// as old as the last one taken, or is one too many for the minute (`PEER_PER_MINUTE`); refused with
     /// `peer_key_mismatch:<conn>` when sealed by a key other than the one the link trusts (a link trusting none
     /// starts trusting this one). While paused it goes to this account's mailbox; otherwise into the linked chat,
     /// or to the mailbox, with a notice to the peer, when that chat is not open.
-    pub(crate) fn peer_in(&mut self, conn: String, from: String, text: &Sealed) -> Vec<Action> {
+    pub(crate) fn peer_in(&mut self, conn: String, from: String, text: &Sealed, files: Option<&Sealed>) -> Vec<Action> {
         let Some(link) = self.link_of(&conn) else { return vec![] };
         let Ok(o) = open(&self.keys, text, &super::peer_ctx(&conn)) else { return vec![] };
         if !link.peer_key.is_empty() && o.from != link.peer_key {
@@ -107,6 +128,13 @@ impl Gate {
             return vec![Action::Ui(LocalEvent::Error { code: format!("peer_key_mismatch:{conn}") })];
         }
         if o.at_ms <= link.last_at { return vec![] }
+        let files: Vec<FileBlob> = match files {
+            None => vec![],
+            Some(f) => match open(&self.keys, f, &files_ctx(&conn)).ok().filter(|f| f.from == o.from).and_then(|f| serde_json::from_slice(&f.data).ok()) {
+                Some(f) => f,
+                None => return vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })],
+            },
+        };
         let now = super::now_ms();
         let recent = self.arrivals.entry(conn.clone()).or_default();
         recent.retain(|t| now.saturating_sub(*t) < 60_000);
@@ -126,18 +154,25 @@ impl Gate {
             return self.say(conn, if open { PROBE_OPEN } else { PROBE_CLOSED }.into());
         }
         if text == PROBE_OPEN || text == PROBE_CLOSED { return vec![Action::Ui(LocalEvent::PeerChat { conn, open: text == PROBE_OPEN })] }
-        if self.state.paused { return self.park(conn, &text) }
+        if self.state.paused { return self.park(conn, &text, files) }
         let chats = self.agents.list().or_else(|| { std::thread::sleep(LIST_RETRY); self.agents.list() });
         let Some(my_chat) = chats.as_deref().and_then(|c| self.chat_in(&conn, c)) else {
             let seen = chats.map_or("a lista de chats falhou duas vezes".into(), |c| c.iter().map(|c| format!("{} [{}]", c.name, c.session_id)).collect::<Vec<_>>().join(" | "));
             crate::runtime::log_delivery(&self.store, &link.my_chat, &format!("chat não encontrado (id {:?}); chats vistos: {seen}", link.my_chat_id));
             if text.starts_with(super::NOTICE) { return vec![]; }
             let me = self.email.clone().unwrap_or_default();
-            let mut out = self.park(conn.clone(), &text);
+            let mut out = self.park(conn.clone(), &text, files);
             out.extend(self.say(conn, format!("{}O chat \"{}\" de {me} está indisponível agora: a mensagem ficou na caixa postal e é lida quando o chat voltar.", super::NOTICE, link.my_chat)));
             return out;
         };
         let (_, peer_chat) = self.peer_of(&link.conn);
+        let mut text = text;
+        if !files.is_empty() {
+            match write_package(&self.store.paths, &uuid::Uuid::new_v4().to_string(), &PackageBody { message: String::new(), files }) {
+                Ok(paths) => { text.push_str("\n\nArquivos:"); for p in paths { text.push_str(&format!("\n- {}", p.display())); } }
+                Err(e) => return vec![Action::Ui(LocalEvent::Error { code: format!("inbox_write:{e}") })],
+            }
+        }
         let text = format!("{text}{}", super::reply_footer(&from, &conn));
         vec![Action::Deliver { pkg: None, sender: sender_name(&from, &peer_chat), chat: my_chat, text }]
     }
@@ -256,7 +291,7 @@ mod tests {
     }
 
     fn pair_again(new: bool, files: Vec<String>) -> LocalReq {
-        LocalReq::Pair { to: "c@m.com".into(), summary: "de novo".into(), message: "Botão fixo?".into(), files, my_chat: "Docs FA".into(), new }
+        LocalReq::Pair { to: "c@m.com".into(), summary: "de novo".into(), message: "Botão fixo?".into(), files, my_chat: "Docs FA".into(), new, my_chat_id: String::new() }
     }
 
     #[test]
@@ -270,10 +305,50 @@ mod tests {
     }
 
     #[test]
-    fn a_new_connection_only_when_asked_or_with_files() {
+    fn a_new_connection_only_when_asked() {
         let (_d, mut g, _peer) = linked();
         assert!(!g.on_local(pair_again(true, vec![])).iter().any(|a| matches!(a, Action::Ui(LocalEvent::Reused { .. }))));
-        assert!(!g.on_local(pair_again(false, vec!["/x/a.png".into()])).iter().any(|a| matches!(a, Action::Ui(LocalEvent::Reused { .. }))));
+    }
+
+    #[test]
+    fn files_go_through_the_open_connection_and_land_as_files() {
+        let (d, mut g, peer) = linked();
+        let f = d.path().join("tela.png");
+        std::fs::write(&f, [1u8, 2, 3]).unwrap();
+        let out = g.on_local(pair_again(false, vec![f.display().to_string()]));
+        assert!(out.contains(&Action::Ui(LocalEvent::Reused { conn: "k1".into() })), "{out:?}");
+        let files = out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Peer { files: Some(f), .. }) => Some(f.clone()), _ => None }).expect("files on the Peer");
+        let blobs: Vec<local::FileBlob> = serde_json::from_slice(&open(&peer, &files, "peer:k1:files").unwrap().data).unwrap();
+        assert_eq!(blobs[0].name, "tela.png");
+        let me = g.keys.public_b64();
+        let text = seal(&peer, &me, "peer:k1", 9, b"segue").unwrap();
+        let mine = seal(&peer, &me, "peer:k1:files", 9, &serde_json::to_vec(&blobs).unwrap()).unwrap();
+        let got = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text, files: Some(mine) });
+        let text = got.iter().find_map(|a| match a { Action::Deliver { text, .. } => Some(text.clone()), _ => None }).expect("delivered");
+        let path = text.lines().find_map(|l| l.strip_prefix("- ")).expect("file listed");
+        assert_eq!(std::fs::read(path).unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn files_sealed_by_another_key_refuse_the_text() {
+        let (_d, mut g, peer) = linked();
+        let me = g.keys.public_b64();
+        let text = seal(&peer, &me, "peer:k1", 9, b"segue").unwrap();
+        let other = seal(&KeyPair::generate(), &me, "peer:k1:files", 9, b"[]").unwrap();
+        let got = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text, files: Some(other) });
+        assert_eq!(got, vec![Action::Ui(LocalEvent::Error { code: "unreadable_package".into() })]);
+    }
+
+    #[test]
+    fn the_session_id_finds_the_link_after_a_rename() {
+        let agents = std::sync::Arc::new(crate::ports::fakes::FakeAgents::with(&["Docs FA"]));
+        let (_d, mut g) = crate::gate::testkit::gate_with(agents.clone());
+        let peer = KeyPair::generate();
+        g.on_relay(ServerMsg::Pubkey { email: "c@m.com".into(), pubkey: Some(peer.public_b64()) });
+        g.link(Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas".into() }, "Docs FA".into(), peer.public_b64());
+        agents.0.lock().unwrap()[0].name = "Docs FA (revisão)".into();
+        let req = LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "outro nome".into(), new: false, my_chat_id: "id-Docs FA".into() };
+        assert!(g.on_local(req).contains(&Action::Ui(LocalEvent::Reused { conn: "k1".into() })));
     }
 
     #[test]
@@ -298,7 +373,7 @@ mod tests {
     #[test]
     fn peer_text_is_delivered_under_the_peer_name() {
         let (_d, mut g, peer) = linked();
-        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"Sim, fixo").unwrap() });
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"Sim, fixo").unwrap() });
         let [Action::Deliver { pkg: None, sender, chat, text }] = &out[..] else { panic!("{out:?}") };
         assert_eq!((sender.as_str(), chat.as_str()), ("c: Telas do FA", "Docs FA"));
         assert!(text.starts_with("Sim, fixo"));
@@ -311,7 +386,7 @@ mod tests {
     fn closed_chat_parks_the_message_in_the_mailbox_and_tells_the_peer() {
         let (_d, mut g, peer) = linked();
         (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
-        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
         assert!(!out.iter().any(|a| matches!(a, Action::Deliver { .. })));
         let parked = out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Park { conn, pkg, summary, body }) => Some((conn.clone(), pkg.clone(), summary.clone(), body.clone())), _ => None }).expect("no Park");
         assert_eq!(parked.0, "k1");
@@ -378,7 +453,7 @@ mod tests {
     #[test]
     fn pairing_from_a_chat_that_does_not_exist_is_refused() {
         let (_d, mut g) = gate();
-        let out = g.on_local(LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Instalar skills".into(), new: false });
+        let out = g.on_local(LocalReq::Pair { to: "c@m.com".into(), summary: "s".into(), message: "m".into(), files: vec![], my_chat: "Instalar skills".into(), new: false, my_chat_id: String::new() });
         assert!(matches!(&out[..], [Action::Ui(LocalEvent::Error { code })] if code.starts_with("no_such_chat")), "{out:?}");
     }
 
@@ -402,7 +477,7 @@ mod tests {
         let (_d, mut g, peer) = linked();
         (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
         let notice = format!("{}O chat de c@m.com está indisponível agora.", crate::gate::NOTICE);
-        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, notice.as_bytes()).unwrap() });
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, notice.as_bytes()).unwrap() });
         assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Peer { .. }) | Action::Relay(ClientMsg::Park { .. }))), "{out:?}");
     }
 
@@ -435,7 +510,7 @@ mod tests {
         g.link(Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas".into() }, "Docs FA".into(), String::new());
         let peer = KeyPair::generate();
         agents.0.lock().unwrap()[0].name = "Docs FA (revisão)".into();
-        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
         assert!(out.iter().any(|a| matches!(a, Action::Deliver { chat, .. } if chat == "Docs FA (revisão)")), "{out:?}");
         // the link follows the new name, on screen and on disk
         assert_eq!(g.store.state().conns[0].my_chat, "Docs FA (revisão)");
@@ -448,7 +523,7 @@ mod tests {
         g.link(Conn { id: "k1".into(), a: "v@m.com".into(), a_chat: "Docs FA".into(), b: "c@m.com".into(), b_chat: "Telas".into() }, "Docs FA".into(), String::new());
         let peer = KeyPair::generate();
         agents.1.store(1, std::sync::atomic::Ordering::Relaxed);
-        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
         assert!(out.iter().any(|a| matches!(a, Action::Deliver { chat, .. } if chat == "Docs FA")), "{out:?}");
         assert!(!out.iter().any(|a| matches!(a, Action::Relay(ClientMsg::Park { .. }))), "{out:?}");
     }
@@ -457,7 +532,7 @@ mod tests {
     fn parked_reply_comes_back_with_the_say_footer() {
         let (_d, mut g, peer) = linked();
         (g.state.conns[0].my_chat, g.state.conns[0].my_chat_id) = ("Chat fechado".into(), "id-fechado".into());
-        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
+        let out = g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: seal(&peer, &g.keys.public_b64(), "peer:k1", 1, b"oi").unwrap() });
         let (pkg, summary, body) = out.iter().find_map(|a| match a { Action::Relay(ClientMsg::Park { pkg, summary, body, .. }) => Some((pkg.clone(), summary.clone(), body.clone())), _ => None }).expect("no Park");
         g.on_relay(ServerMsg::Incoming { pkg: pkg.clone(), from: "c@m.com".into(), from_chat: "Telas do FA".into(), kind: proto::msg::Kind::Loose, summary, body, from_mailbox: true });
         let out = g.on_local(LocalReq::Accept { pkg, chat: "Docs FA".into() });
@@ -467,7 +542,7 @@ mod tests {
 
     fn from_peer(g: &mut Gate, k: &KeyPair, at: u64, text: &str) -> Vec<Action> {
         let sealed = seal(k, &g.keys.public_b64(), "peer:k1", at, text.as_bytes()).unwrap();
-        g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: sealed })
+        g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: sealed })
     }
     fn delivered(out: &[Action]) -> bool { out.iter().any(|a| matches!(a, Action::Deliver { .. })) }
 
@@ -482,14 +557,14 @@ mod tests {
     fn a_text_for_another_connection_is_dropped() {
         let (_d, mut g, peer) = linked();
         let sealed = seal(&peer, &g.keys.public_b64(), "peer:k2", 1, b"oi").unwrap();
-        assert!(g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: sealed }).is_empty());
+        assert!(g.on_relay(ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: sealed }).is_empty());
     }
 
     #[test]
     fn a_replayed_text_is_dropped_even_after_a_restart() {
         let (_d, mut g, peer) = linked();
         let sealed = seal(&peer, &g.keys.public_b64(), "peer:k1", 5, b"oi").unwrap();
-        let again = ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), text: sealed };
+        let again = ServerMsg::Peer { conn: "k1".into(), from: "c@m.com".into(), files: None, text: sealed };
         assert!(delivered(&g.on_relay(again.clone())));
         assert!(g.on_relay(again.clone()).is_empty());
         let mut fresh = Gate::new(g.store.clone(), g.agents.clone());

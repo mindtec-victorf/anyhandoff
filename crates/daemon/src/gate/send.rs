@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use local::{FileBlob, LocalEvent, PackageBody};
 use proto::msg::{ClientMsg, FailReason, Kind, PairState, Status};
 use proto::seal::seal;
-use proto::timing::MAX_SEALED_BYTES;
+use proto::timing::{MAX_FILE_BYTES, MAX_SEALED_BYTES};
 
 use super::{Action, Gate, Outgoing};
 
@@ -14,7 +14,7 @@ fn reason_pt(r: FailReason) -> &'static str {
         FailReason::Dnd => "está em não perturbe — ficou na caixa postal",
         FailReason::NotShown => "o pedido não chegou à tela dele",
         FailReason::NoAnswer => "não respondeu em 2 min",
-        FailReason::Limit => "limite de 3 conexões atingido",
+        FailReason::Limit => "limite de 5 conexões atingido",
         FailReason::Cancelled => "o admin cancelou o pedido",
     }
 }
@@ -25,23 +25,28 @@ impl Gate {
         vec![Action::Relay(ClientMsg::SetStatus { status: if on { Status::Dnd } else { Status::Available } }), Action::Ui(self.state_event())]
     }
 
-    /// Reads the files now (so a bad path fails at once), then sends when the recipient's key is known.
-    pub(crate) fn request(&mut self, to: String, kind: Kind, from_chat: String, summary: String, message: String, files: Vec<String>) -> Vec<Action> {
-        // judge the size from metadata first: reading a huge file only to refuse it could take the daemon down
+    /// Reads `files` as blobs, judging the size from metadata before reading anything. Refuses a missing file
+    /// (`file_not_found:<path>`), more than `MAX_FILE_BYTES` of files, or a package over the sealed size limit
+    /// once base64'd twice with `extra` bytes of text (`too_large`).
+    pub(crate) fn read_files(files: &[String], extra: usize) -> Result<Vec<FileBlob>, Vec<Action>> {
+        let fail = |code: String| vec![Action::Ui(LocalEvent::Error { code })];
         let mut raw = 0usize;
-        for f in &files {
-            match std::fs::metadata(f) { Ok(m) => raw += m.len() as usize, Err(_) => return vec![Action::Ui(LocalEvent::Error { code: format!("file_not_found:{f}") })] }
+        for f in files {
+            match std::fs::metadata(f) { Ok(m) => raw += m.len() as usize, Err(_) => return Err(fail(format!("file_not_found:{f}"))) }
         }
-        // files are base64'd into the body, and the sealed body is base64'd again
-        if (raw + raw / 3 + message.len() + summary.len() + 4096) * 4 / 3 > MAX_SEALED_BYTES {
-            return vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })];
-        }
+        if raw > MAX_FILE_BYTES || (raw + raw / 3 + extra + 4096) * 4 / 3 > MAX_SEALED_BYTES { return Err(fail("too_large".into())); }
         let mut blobs = vec![];
-        for f in &files {
-            let Ok(data) = std::fs::read(f) else { return vec![Action::Ui(LocalEvent::Error { code: format!("file_not_found:{f}") })] };
+        for f in files {
+            let Ok(data) = std::fs::read(f) else { return Err(fail(format!("file_not_found:{f}"))) };
             let name = std::path::Path::new(f).file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
             blobs.push(FileBlob { name, data_b64: B64.encode(data) });
         }
+        Ok(blobs)
+    }
+
+    /// Reads the files now (so a bad path fails at once), then sends when the recipient's key is known.
+    pub(crate) fn request(&mut self, to: String, kind: Kind, from_chat: String, summary: String, message: String, files: Vec<String>) -> Vec<Action> {
+        let blobs = match Self::read_files(&files, message.len() + summary.len()) { Ok(b) => b, Err(e) => return e };
         let o = Outgoing { pkg: uuid::Uuid::new_v4().to_string(), to: to.clone(), kind, from_chat, summary, body: PackageBody { message, files: blobs } };
         if kind == Kind::Pairing { self.origin.insert(o.pkg.clone(), (o.from_chat.clone(), to.clone())); }
         let mut out = vec![Action::Ui(LocalEvent::Ok)];
@@ -66,7 +71,7 @@ impl Gate {
         };
         if summary.0.len() + body.0.len() > MAX_SEALED_BYTES {
             let mut out = vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })];
-            out.extend(self.tell_origin(&o.pkg, "o pacote ficou grande demais (limite de 20 MiB)".into()));
+            out.extend(self.tell_origin(&o.pkg, format!("o pacote ficou grande demais (limite de {} MiB em arquivos)", MAX_FILE_BYTES >> 20)));
             return out;
         }
         vec![Action::Relay(ClientMsg::Send { pkg: o.pkg, to: o.to, kind: o.kind, from_chat: o.from_chat, summary, body })]
@@ -92,17 +97,18 @@ impl Gate {
         };
         self.pubkeys.insert(email.clone(), k.clone());
         let mut out: Vec<Action> = waiting.into_iter().flat_map(|o| self.seal_and_send(o, &k)).collect();
-        for (conn, text) in self.waiting_say.remove(&email).unwrap_or_default() { out.extend(self.say(conn, text)); }
+        for (conn, text, files) in self.waiting_say.remove(&email).unwrap_or_default() { out.extend(self.say_files(conn, text, files)); }
         out
     }
 
     /// A pairing's progress, shown in the app; once paired, both sides keep the link, the asker trusting the key it
     /// sealed the request to and the accepter the key that sealed the request, and the asking chat hears the outcome.
+    /// A connection this side already keeps stays as it is, with its trusted key and last time.
     pub(crate) fn pairing_update(&mut self, pkg: String, state: PairState) -> Vec<Action> {
         let peer = self.origin.get(&pkg).map(|(_, p)| p.clone());
         let mut out = vec![Action::Ui(LocalEvent::Pairing { pkg: pkg.clone(), peer, state: state.clone() })];
         let final_text = match &state {
-            PairState::Paired { conn } => Some(format!("Pareado com {} ({}). Para falar com o chat dele, rode no terminal: {} say {} 'sua mensagem'.", conn.b, conn.b_chat, super::cli(), super::conn_arg(&conn.id))),
+            PairState::Paired { conn } => { let (email, chat) = self.peer_of(conn); Some(format!("Pareado com {email} ({chat}). Para falar com o chat dele, rode no terminal: {} say {} 'sua mensagem'.", super::cli(), super::conn_arg(&conn.id))) }
             PairState::Failed { reason, in_mailbox } => self.origin.get(&pkg).map(|(_, peer)| {
                 let parked = if *in_mailbox && *reason != FailReason::Dnd { " — ficou na caixa postal; a pessoa abre quando voltar" } else { "" };
                 format!("O pareamento com {peer} não aconteceu: {}{parked}.", reason_pt(*reason))
@@ -114,7 +120,8 @@ impl Gate {
             let mine = self.origin.get(&pkg).map(|(c, _)| c.clone()).or_else(|| self.accepted.get(&pkg).cloned());
             let key = self.received.get(&pkg).map(|r| r.key.clone())
                 .or_else(|| self.origin.get(&pkg).and_then(|(_, peer)| self.pubkeys.get(peer).cloned())).unwrap_or_default();
-            if let Some(my_chat) = mine { self.link(conn.clone(), my_chat, key); out.push(Action::Ui(self.state_event())); }
+            let known = self.state.conns.iter().any(|l| l.conn.id == conn.id);
+            if let Some(my_chat) = mine.filter(|_| !known) { self.link(conn.clone(), my_chat, key); out.push(Action::Ui(self.state_event())); }
             if let Some(chat) = self.accepted.remove(&pkg) { out.extend(self.deliver_received(&pkg, &chat, Some(conn))); }
         }
         if let (Some(text), Some((chat, _))) = (final_text, self.origin.get(&pkg).cloned()) {
@@ -130,13 +137,12 @@ mod tests {
     use local::{LocalEvent, LocalReq};
     use proto::msg::{ClientMsg, Conn, FailReason, Kind, PairState, ServerMsg, Status};
     use proto::seal::{KeyPair, open};
-    use proto::timing::MAX_SEALED_BYTES;
 
     use crate::gate::testkit::gate;
     use crate::gate::{Action, Gate};
 
     fn pair(files: Vec<String>) -> LocalReq {
-        LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files, my_chat: "Docs FA".into(), new: false }
+        LocalReq::Pair { to: "c@m.com".into(), summary: "Vamos colaborar".into(), message: "oi".into(), files, my_chat: "Docs FA".into(), new: false, my_chat_id: String::new() }
     }
     fn sent(out: &[Action]) -> Option<&ClientMsg> {
         out.iter().find_map(|a| match a { Action::Relay(m @ ClientMsg::Send { .. }) => Some(m), _ => None })
@@ -170,7 +176,7 @@ mod tests {
     fn oversized_files_are_refused() {
         let (dir, mut g) = gate();
         let big = dir.path().join("big.bin");
-        std::fs::write(&big, vec![0u8; MAX_SEALED_BYTES + 1]).unwrap();
+        std::fs::File::create(&big).unwrap().set_len(proto::timing::MAX_FILE_BYTES as u64 + 1).unwrap();
         // refused before "Ok" and before asking for any key
         let out = g.on_local(pair(vec![big.display().to_string()]));
         assert_eq!(out, vec![Action::Ui(LocalEvent::Error { code: "too_large".into() })]);

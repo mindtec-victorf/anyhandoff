@@ -7,7 +7,7 @@ use super::{Hub, Out, SessionId, err};
 
 /// A mailbox holds at most this many items and this many sealed bytes.
 pub(crate) const MAX_MAILBOX_ITEMS: usize = 50;
-pub(crate) const MAX_MAILBOX_BYTES: usize = 100 * 1024 * 1024;
+pub(crate) const MAX_MAILBOX_BYTES: usize = 2 * MAX_SEALED_BYTES;
 
 /// A `Send` as the hub sees it, after the session told us who sent it.
 pub(crate) struct Package { pub pkg: String, pub from: String, pub to: String, pub kind: Kind, pub from_chat: String, pub summary: Sealed, pub body: Sealed }

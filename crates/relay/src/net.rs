@@ -118,7 +118,11 @@ impl AppState {
         let mut socks = self.socks.lock().unwrap();
         for o in outs {
             match o {
-                Out::To(sid, msg) => if let Some(tx) = socks.get(&sid) { let _ = tx.send(Push::Text(serde_json::to_string(&msg).expect("server msg json"))); },
+                Out::To(sid, msg) => if let Some(tx) = socks.get(&sid) {
+                    let text = serde_json::to_string(&msg).expect("server msg json");
+                    if text.len() > 1024 * 1024 { let _ = tx.send(Push::Text(serde_json::to_string(&ServerMsg::Expect { bytes: text.len() as u64 }).expect("expect json"))); }
+                    let _ = tx.send(Push::Text(text));
+                },
                 Out::Close(sid) => if let Some(tx) = socks.remove(&sid) { let _ = tx.send(Push::Close); },
             }
         }
