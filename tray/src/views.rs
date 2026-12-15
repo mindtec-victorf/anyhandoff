@@ -379,7 +379,44 @@ fn settings(s: &State) -> El {
             b = b.child(codes);
         }
     }
-    boxed(s, b)
+    boxed(s, b.child(el().w_full().h(0.5).fill(Color::WHITE.alpha(0.1))).child(version(s)))
+}
+
+/// A small rounded tag: `label` in `color` over a faint fill of the same colour.
+fn pill(label: &str, color: Color) -> El {
+    el().px(8.0).py(2.0).radius(9.0).fill(color.alpha(0.16)).child(text(label.to_string()).font(type_::LABEL).color(color))
+}
+
+/// The settings' version section, as the approved proposal: up to date with "Buscar atualização",
+/// a newer version with "Atualizar agora", the update running with a moving bar, or why the
+/// relay could not be asked with "Tentar de novo".
+fn version(s: &State) -> El {
+    use trayui::ui::UpdateState::*;
+    let head = |label: &str, tag: Option<El>| { let r = row().center_y().child(text(label.to_string()).font(type_::BODY).color(Color::WHITE).grow(1.0)); match tag { Some(t) => r.child(t), None => r } };
+    let link = |key: &str, label: &str| text(label.to_string()).key(key).font(type_::LABEL).color(blue()).on_press(|s: &mut State| s.act(Action::CheckUpdate));
+    let col_ = col().gap(6.0);
+    match &s.ui.update {
+        Unknown | Checking => col_.child(head("Versão", None)).child(small("Verificando no relay…")),
+        Current { checked_at } => {
+            let min = ((s.now() - checked_at) / 60.0).floor() as i64;
+            let when = if min < 1 { "agora".to_string() } else if min < 60 { format!("há {min} min") } else { format!("há {} h", min / 60) };
+            col_.child(head("Versão", Some(pill("Em dia", green()))))
+                .child(row().gap(8.0).center_y().child(small(format!("Igual à do relay · verificado {when}")).grow(1.0).shrink()).child(link("update-check", "Buscar atualização")))
+        }
+        Available => col_.child(head("Versão", Some(pill("Nova versão", c("#64A8FF")))))
+            .child(small("O relay tem uma versão mais nova. O Handoff fecha, baixa o que mudou e abre de novo em uns 10 s. Suas conexões continuam."))
+            .child(button("update-go", "Atualizar agora", true).w_full().on_press(|s: &mut State| s.act(Action::StartUpdate))),
+        Updating => {
+            let k = ((s.now() * 1.6).sin() * 0.5 + 0.5) as f32;
+            col_.child(head("Atualizando…", None))
+                .child(row().w_full().h(4.0).radius(2.0).fill(Color::WHITE.alpha(0.12))
+                    .child(el().w(70.0 + 150.0 * k).h(4.0).radius(2.0).fill(blue())))
+                .child(small("Baixando do relay. A bolinha some por alguns segundos e volta sozinha."))
+        }
+        Failed(why) => col_.child(head("Versão", None))
+            .child(text(why.clone()).key("update-error").font(type_::LABEL).color(red()).wrap())
+            .child(link("update-retry", "Tentar de novo")),
+    }
 }
 
 /// The right-click menu: one row per item, as the prototype's.
@@ -393,6 +430,8 @@ fn menu(s: &State) -> El {
             .child(line(email.clone(), type_::LABEL, c("#EBEBF5").alpha(0.45)).px(10.0).py(6.0))
             .child(item("menu-send", &crate::icons::SEND, "Novo envio", Color::WHITE, Action::MenuNewSend))
             .child(item("menu-contacts", &crate::icons::PEOPLE, "Contatos", Color::WHITE, Action::MenuContacts))
+            .children((s.ui.update == trayui::ui::UpdateState::Available).then(|| item("menu-update", &crate::icons::DOWNLOAD, "Atualizar o Handoff", Color::WHITE, Action::StartUpdate)
+                .child(el().grow(1.0)).child(el().size(7.0, 7.0).radius(3.5).fill(blue()))))
             .child(item("menu-settings", &crate::icons::GEAR, "Configurações", Color::WHITE, Action::MenuSettings))
             .child(row().key("menu-prompt").h(32.0).px(10.0).gap(10.0).radius(8.0).center_y()
                 .child(rune::icon(&crate::icons::COPY, 16.0).color(c("#EBEBF5").alpha(0.7)))

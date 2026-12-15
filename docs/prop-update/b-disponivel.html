@@ -1,0 +1,40 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>
+:root{--font:"SF Pro Text",-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",sans-serif;--blue:#0A84FF;--hue:211}
+*{box-sizing:border-box;margin:0}
+body{width:520px;height:640px;background:#1c1c1e;font-family:var(--font);color:#f5f5f7;-webkit-font-smoothing:antialiased;position:relative;overflow:hidden}
+.desk{position:absolute;inset:0;background:radial-gradient(120% 80% at 70% 0%,#3a3a44 0%,#1c1c1e 60%)}
+.bar{position:absolute;left:0;right:0;bottom:0;height:40px;background:rgba(28,28,30,.92);border-top:.5px solid rgba(255,255,255,.08)}
+.dot{position:absolute;left:400px;bottom:13px;width:14px;height:14px;border-radius:50%;background:#000;box-shadow:inset 0 0 0 .75px rgba(255,255,255,.22)}
+.dot::after{content:"";position:absolute;inset:1px;border-radius:50%;background:radial-gradient(circle,hsl(var(--hue) 100% 56%) 0%,hsl(var(--hue) 100% 48% / .55) 45%,transparent 92%);filter:blur(.6px)}
+.bdg{position:absolute;left:410px;bottom:22px;width:7px;height:7px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 1.5px #1c1c1c}
+.box{position:absolute;right:24px;bottom:56px;width:320px;padding:22px;border-radius:32px;background:#000;display:flex;flex-direction:column;gap:12px}
+.row{display:flex;align-items:center;gap:8px}
+.lab{flex:1;font-size:13px;letter-spacing:-.01em}
+.red{color:#FF6961;font-size:13px}
+.hues{display:flex;gap:10px}.hues i{width:22px;height:22px;border-radius:50%}
+.sw{width:38px;height:22px;border-radius:11px;background:rgba(255,255,255,.16);padding:2px;display:flex}
+.sw.on{background:#30D158;justify-content:flex-end}.sw b{width:18px;height:18px;border-radius:50%;background:#fff}
+.sep{height:.5px;background:rgba(255,255,255,.1)}
+.small{font-size:11px;line-height:1.35;color:rgba(235,235,245,.5)}
+.link{font-size:12px;color:var(--blue);cursor:pointer}
+.go{height:34px;border:0;border-radius:17px;background:var(--blue);color:#fff;font:600 13px var(--font);width:100%}
+.ver{display:flex;flex-direction:column;gap:6px}
+.pill{font-size:11px;padding:2px 8px;border-radius:9px;background:rgba(48,209,88,.16);color:#30D158}
+.pill.new{background:rgba(10,132,255,.18);color:#64A8FF}
+.prog{height:4px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden}.prog b{display:block;height:100%;width:62%;background:var(--blue);border-radius:2px}
+.menu{position:absolute;left:262px;bottom:46px;width:210px;padding:6px;border-radius:14px;background:rgba(36,36,38,.94);box-shadow:0 0 0 .5px rgba(255,255,255,.12),0 14px 40px rgba(0,0,0,.55)}
+.who{padding:6px 10px 8px;font-size:11px;color:rgba(235,235,245,.4)}
+.mi{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:8px;font-size:13px;letter-spacing:-.01em}
+.mi svg{color:rgba(235,235,245,.6);flex:none}.mi.dng{color:#FF6961}.mi.dng svg{color:#FF6961}
+.mi.hl{background:rgba(255,255,255,.09)}.mi em{margin-left:auto;width:7px;height:7px;border-radius:50%;background:var(--blue)}
+.msep{height:.5px;background:rgba(255,255,255,.1);margin:5px 8px}
+</style></head><body><div class="desk"></div><div class="bar"></div><div class="dot"></div><div class=bdg></div><div class="box"><div class="row"><span class="lab">victor@ifsolucoes.com</span><span class="red">Sair</span></div>
+<div class="row"><span class="lab">Cor</span><div class="hues"><i style="background:#1f8fff;outline:2px solid #fff"></i><i style="background:#1fff6e"></i><i style="background:#8a1fff"></i><i style="background:#ff8c1f"></i><i style="background:#ff1f9a"></i></div></div>
+<div class="row"><span class="lab">Não perturbe</span><span class="sw"><b></b></span></div>
+<div class="row"><span class="lab">Aparecer nas sugestões da empresa</span><span class="sw on"><b></b></span></div>
+<div class="sep"></div>
+<div class="row"><span class="lab">Hospedar o relay desta rede</span><span class="sw"><b></b></span></div>
+<div class="small">Ligue num PC da rede para os amigos instalarem e entrarem por ele.</div>
+<div class="sep"></div><div class="ver"><div class="row"><span class="lab">Versão</span><span class="pill new">Nova versão</span></div>
+<div class="small">O relay tem uma versão mais nova. O Handoff fecha, baixa o que mudou e abre de novo em uns 10 s. Suas conexões continuam.</div>
+<button class="go">Atualizar agora</button></div></div></body></html>

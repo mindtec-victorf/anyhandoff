@@ -2,6 +2,7 @@
 pub mod host;
 pub mod icons;
 pub mod link;
+pub mod update;
 pub mod views;
 
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ pub const SPRING: Spring = Spring::new(0.434, 0.241);
 
 /// What the shell thread applies: show/hide the box and redraw the tray icon.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool, pub hue: f32, pub focus: bool }
+pub struct Shell { pub visible: bool, pub tray: TrayState, pub signed_in: bool, pub hue: f32, pub focus: bool, pub update: bool }
 
 pub struct State {
     pub ui: Ui,
@@ -239,6 +240,8 @@ impl State {
         self.t = self.now();
         trace(&format!("{:.2} act {:?}", self.t, a));
         let host = if let Action::SetHost(on) = &a { Some(*on) } else { None };
+        let check = matches!(a, Action::CheckUpdate) && self.ui.update != trayui::ui::UpdateState::Updating;
+        let install = matches!(a, Action::StartUpdate) && self.ui.update != trayui::ui::UpdateState::Updating;
         if let Action::DropHover(over) = &a { self.fx.hole.set_over(*over) }
         let before = files_in(&self.ui.screen);
         let r = self.ui.act(a, self.t);
@@ -251,14 +254,41 @@ impl State {
             Some(false) => match self.relay.take() { Some(mut c) => { let _ = c.kill(); } None => host::stop_adopted() },
             None => {}
         }
+        if check { self.check_update() }
+        if install { self.start_update() }
         self.after();
+    }
+
+    /// Asks the relay for its version off the UI thread; the answer comes back as `UpdateChecked`.
+    fn check_update(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        std::thread::spawn(move || { let r = update::check(); h.update(move |s, tx| { s.act(Action::UpdateChecked(r)); tx.animated(); }); });
+    }
+
+    /// Runs the installer in update mode. It closes this app when it installs; when it ends with
+    /// the app still open, the version is asked again and the outcome comes back as `UpdateEnded`.
+    fn start_update(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            let r = update::start().and_then(|mut child| { let _ = child.wait(); update::check() });
+            h.update(move |s, tx| { s.act(Action::UpdateEnded(r)); tx.animated(); });
+        });
+    }
+
+    /// Asks the relay for its version now and every 6 hours while the app runs.
+    pub fn watch_updates(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        std::thread::spawn(move || loop {
+            h.update(|s, tx| { s.act(Action::CheckUpdate); tx.animated(); });
+            std::thread::sleep(Duration::from_secs(6 * 3600));
+        });
     }
 
     /// After any change: tell the shell when visibility or the tray state moved, and keep contacts on disk.
     pub fn after(&mut self) {
         if std::mem::take(&mut self.ui.scan) { self.scan() }
         self.sync_edits();
-        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue, focus: trayui::ui::wants_focus(&self.ui.screen) };
+        let now = Shell { visible: !matches!(self.ui.screen, Screen::Hidden), tray: self.ui.tray(), signed_in: self.ui.email.is_some(), hue: self.ui.hue, focus: trayui::ui::wants_focus(&self.ui.screen), update: self.ui.update == trayui::ui::UpdateState::Available };
         if self.last.is_none_or(|l| !l.visible) && now.visible { self.opened_at = Some(self.t) }
         if self.last != Some(now) {
             self.last = Some(now);
@@ -305,6 +335,7 @@ impl State {
             || matches!(self.ui.screen, Screen::Calling { .. }) && !self.fx.threads.faded()
             // a send left open behind other windows stops turning (no CPU for nobody)
             || matches!(self.ui.screen, Screen::Compose { .. }) && (self.focused || self.fx.hole.busy())
+            || matches!(self.ui.screen, Screen::Settings) && self.ui.update == trayui::ui::UpdateState::Updating
     }
 
     /// Advances and draws the effect of the screen on show; nothing runs for the others.
@@ -362,7 +393,8 @@ pub fn poll(s: &mut State, _frame: f64, tx: &mut Tx) -> bool {
 /// No native menu: with none, the patched Rune reports the right click (`Secondary`) and the
 /// app shows its own menu (spec §6).
 fn make_tray(sh: Shell, handle: AppHandle<State>) -> Option<Tray> {
-    let (w, h, px) = tray_icon(sh.tray, sh.hue, 0.0);
+    let (w, h, mut px) = tray_icon(sh.tray, sh.hue, 0.0);
+    if sh.update { trayui::icon::update_badge(&mut px) }
     Tray::new(TraySpec::new("handoff", "Handoff", TrayIcon::rgba(w, h, px)).tooltip("Handoff"), move |ev| {
         let a = match ev {
             TrayEvent::Activate { .. } => Action::TrayClick,
@@ -391,7 +423,11 @@ pub fn shell_thread(rx: std_mpsc::Receiver<Shell>, handle: AppHandle<State>, zon
         let mut tray: Option<Tray> = None;
         let mut shown: Option<Shell> = None;
         let start = std::time::Instant::now();
-        let icon = |sh: Shell| { let (w, h, px) = tray_icon(sh.tray, sh.hue, start.elapsed().as_secs_f64()); TrayIcon::rgba(w, h, px) };
+        let icon = |sh: Shell| {
+            let (w, h, mut px) = tray_icon(sh.tray, sh.hue, start.elapsed().as_secs_f64());
+            if sh.update { trayui::icon::update_badge(&mut px) }
+            TrayIcon::rgba(w, h, px)
+        };
         // the drag watch: where and when the button went down, whether the zone is up, when the button rose
         let (mut press, mut zone_up, mut released): (Option<(std::time::Instant, (i32, i32))>, bool, Option<std::time::Instant>) = (None, false, None);
         loop {

@@ -42,6 +42,19 @@ pub fn tray_icon(state: TrayState, hue: f32, t: f64) -> (u32, u32, Vec<u8>) {
     (n as u32, n as u32, px)
 }
 
+/// Paints the update mark on a 16×16 RGBA icon `px`: a blue dot (#0A84FF) at the top right,
+/// ringed in the taskbar's dark grey so it stands apart from the disc.
+pub fn update_badge(px: &mut [u8]) {
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let d = ((x as f32 - 12.5).powi(2) + (y as f32 - 3.5).powi(2)).sqrt();
+            let rgb = if d <= 2.4 { [0x0a, 0x84, 0xff] } else if d <= 3.5 { [0x1c, 0x1c, 0x1e] } else { continue };
+            let i = (y * 16 + x) * 4;
+            px[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +89,14 @@ mod tests {
         let lit = px(&tray_icon(TrayState::Mail, 211.0, 0.0).2, 8, 8);
         let dim = px(&tray_icon(TrayState::Mail, 211.0, 1.3).2, 8, 8);
         assert!(dim[2] < lit[2] / 2, "{lit:?} {dim:?}");
+    }
+
+    #[test]
+    fn the_update_badge_is_a_blue_dot_at_the_top_right() {
+        let (_, _, mut v) = tray_icon(TrayState::Idle, 211.0, 0.0);
+        let centre = px(&v, 8, 8);
+        update_badge(&mut v);
+        assert_eq!(px(&v, 12, 3), [0x0a, 0x84, 0xff, 255]);
+        assert_eq!(px(&v, 8, 8), centre, "the disc's centre stays as it was");
     }
 }
